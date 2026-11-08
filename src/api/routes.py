@@ -223,7 +223,13 @@ async def job_zip(
     kind: Literal["video", "image", "all"] | None = None,
 ) -> StreamingResponse:
     """Stream all done files of a job (or only `video` / `image`) as a ZIP/ZIP64 archive."""
-    scope = None if caller.is_admin else caller.user_id
+    return await job_zip_response(job_id, request, queue, None if caller.is_admin else caller.user_id, kind)
+
+
+async def job_zip_response(
+    job_id: str, request: Request, queue: JobQueue, scope: str | None, kind: str | None
+) -> StreamingResponse:
+    """The job's archive for `scope` (a user id; None — any job): signed-in download and shared links (api/share.py)."""
     record = await queue.record(job_id, user_id=scope)
     valid_rows = {r.name for r in record.job_rows}
     files = [

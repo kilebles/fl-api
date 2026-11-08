@@ -22,6 +22,7 @@ from src.api.infographics import router as infographics_router
 from src.api.library import router as library_router
 from src.api.prompts import router as prompts_router
 from src.api.routes import router
+from src.api.share import link_router, shared_router
 from src.auth.mailer import MailDeliveryError, ResendMailer
 from src.auth.service import (
     AccountDisabledError,
@@ -132,6 +133,8 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(router, dependencies=[Depends(get_principal)])
+    app.include_router(link_router, dependencies=[Depends(get_principal)])
+    app.include_router(shared_router)  # signed archive links work without a session (api/share.py)
     app.include_router(prompts_router, dependencies=[Depends(get_principal)])
     app.include_router(infographics_router, dependencies=[Depends(get_principal)])
     app.include_router(library_router, dependencies=[Depends(get_principal)])
