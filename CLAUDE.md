@@ -115,7 +115,7 @@ accounts/account_N/
 ## Web API (`scripts/serve.py`)
 
 `GET /api/modes` · `POST /api/uploads` (picture → key) · `POST /api/rows/xlsx` (xlsx + mode → rows) ·
-`GET/POST /api/jobs` · `GET /api/jobs/{id}` (+ rows, queue position) · `GET /api/jobs/{id}/files` (presigned `url` / `download_url`) ·
+`GET/POST /api/jobs` · `GET /api/jobs/{id}` (+ rows, queue position) · `GET /api/jobs/{id}/files` (presigned `url` / `download_url`) · `GET /api/jobs/{id}/zip` · `POST /api/jobs/{id}/zip/link` → `GET /api/jobs/{id}/zip/shared?…&sig=` (signed archive link without a session, 7 days, `src/api/share.py`; `/api/auth/verify` lets it through) ·
 `POST /api/jobs/{id}/cancel|retry` · `DELETE /api/jobs/{id}` (with its objects) · `GET /api/events` (SSE `job` events) · `GET /api/accounts` · `GET /health` · `GET /files/{key}` (local storage only, unsigned, range requests).
 `API_TOKEN` → `Authorization: Bearer …` (or `?token=` for EventSource). serve.py disables uvicorn's loop setup: Playwright needs the proactor loop on Windows.
 

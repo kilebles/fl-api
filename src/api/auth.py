@@ -485,6 +485,10 @@ async def verify_gateway_auth(
     orig_method = (request.headers.get("x-forwarded-method") or request.method).upper()
     if orig_method == "OPTIONS":
         return {"ok": True}
+    from src.api.share import shared_uri_ok  # a signed archive link: no session, the endpoint checks it too
+
+    if orig_method in ("GET", "HEAD") and shared_uri_ok(request.app, request.headers.get("x-forwarded-uri", "")):
+        return {"ok": True}
 
     secret = settings.auth_secret or request.app.state.oauth_secret
     header = request.headers.get("authorization", "")
