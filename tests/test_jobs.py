@@ -111,6 +111,27 @@ async def test_runner_stops_when_no_account_can_progress(tmp_path: Path, monkeyp
     assert state is JobState.STOPPED and progress.remaining == 1 and "no progress" in message
 
 
+async def test_runner_names_why_no_browser_session_started(tmp_path: Path, monkeypatch):
+    import httpx
+
+    sessions = [FakeSession(n, tmp_path / "tmp") for n in ("a", "b")]
+    req = httpx.Request("POST", "http://localhost:58888/api/profiles/start")
+
+    async def refuse():
+        raise httpx.HTTPStatusError("Octo Local API 400 on /api/profiles/start: Profile is locked",
+                                    request=req, response=httpx.Response(400, request=req))
+
+    for s in sessions:
+        s.ensure_started = refuse
+    runner = _runner_with(tmp_path, monkeypatch, sessions)
+    spec = JobSpec(mode=Mode.T2V, rows=[JobRow(name="1", prompt="p")], output_dir=tmp_path / "out")
+
+    state, _, message = await runner.run(spec)
+
+    assert state is JobState.STOPPED and "no browser session started" in message
+    assert "Octo Local API 400" in message and "Profile is locked" in message
+
+
 async def test_f2v_chain_feeds_last_good_frame(tmp_path: Path, monkeypatch):
     from src.engine import chain
 
@@ -523,6 +544,27 @@ def test_octo_browser_adapter_and_account_selection(tmp_path: Path, monkeypatch)
     s = Settings(_env_file=None, accounts_enabled="account_1, account_2", browser_provider="octo")
     assert s.accounts_enabled == ["account_1", "account_2"]
     assert s.browser_provider == "octo"
+
+
+def test_octo_start_failure_carries_octo_reason(monkeypatch):
+    import httpx
+    import pytest
+    from src.dolphin import octo_api as oa
+
+    monkeypatch.setattr(oa.time, "sleep", lambda _: None)
+
+    def fake_post(url, **kwargs):
+        return httpx.Response(400, json={"msg": "Subscription limit of running profiles reached", "error_code": 14},
+                              request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(oa.httpx, "post", fake_post)
+    local = oa.OctoLocalApi("http://localhost:58888", auto_recover=False)
+    with pytest.raises(httpx.HTTPStatusError) as err:
+        local.start("2bbfd1dbaf3349cf979787f15a9e413d")
+    assert "400" in str(err.value) and "limit of running profiles" in str(err.value) and "error_code=14" in str(err.value)
+    plain = httpx.Response(400, text="  bad\n request  ", request=httpx.Request("POST", "http://x"))
+    assert oa.octo_error_text(plain) == "bad request"
+    assert oa.octo_error_text(httpx.Response(400, request=httpx.Request("POST", "http://x"))) == "(empty body)"
 
 
 def test_octo_proxy_cache_free_stop_and_cloud_unlock(monkeypatch):

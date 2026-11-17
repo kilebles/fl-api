@@ -30,6 +30,22 @@ class OctoNotRunningError(DolphinNotRunningError):
     """The Octo Browser desktop app does not answer on its Local API port."""
 
 
+def octo_error_text(resp: httpx.Response, limit: int = 300) -> str:
+    """Octo's own explanation of a failed Local API call (msg / error / detail / error_code), else the raw body."""
+    try:
+        data = resp.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        parts = [str(data[k]) for k in ("msg", "message", "error", "detail", "description") if data.get(k)]
+        if data.get("error_code") is not None:
+            parts.append(f"error_code={data['error_code']}")
+        if parts:
+            return "; ".join(dict.fromkeys(parts))[:limit]
+    text = " ".join((resp.text or "").split())
+    return text[:limit] or "(empty body)"
+
+
 def _octo_exe_candidates() -> list[Path]:
     local_app = os.environ.get("LOCALAPPDATA", r"C:\Users\Administrator\AppData\Local")
     return [
@@ -336,7 +352,14 @@ class OctoLocalApi:
                         logger.warning(f"Cloud force-stop failed for {profile_id}: {cloud_err}")
                     resp = httpx.post(url, json=payload, timeout=180.0)
 
-            resp.raise_for_status()
+            if resp.is_error:
+                reason = octo_error_text(resp)
+                logger.warning(f"Octo Local API {resp.status_code} starting {profile_id}: {reason}")
+                raise httpx.HTTPStatusError(
+                    f"Octo Local API {resp.status_code} on /api/profiles/start: {reason}",
+                    request=resp.request,
+                    response=resp,
+                )
             data = resp.json()
             ws_endpoint = data.get("ws_endpoint") or ""
             if not ws_endpoint and data.get("debug_port"):

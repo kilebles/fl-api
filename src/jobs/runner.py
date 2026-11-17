@@ -32,6 +32,17 @@ INFRA_MAX_RETRIES = 20
 ProgressCallback = Callable[[JobState, JobProgress, str | None], Awaitable[None]]
 
 
+
+def _common_reason(errors: dict[str, str], limit: int = 240) -> str:
+    """The most frequent start error of a pass (all accounts usually fail the same way), shortened for the job message."""
+    counts: dict[str, int] = {}
+    for text in errors.values():
+        key = text.split("\nFor more information")[0].strip()
+        counts[key] = counts.get(key, 0) + 1
+    reason, n = max(counts.items(), key=lambda kv: kv[1])
+    tail = f" ({n} of {len(errors)} accounts)" if n < len(errors) else ""
+    return reason[:limit] + tail
+
 class NoAccountsError(RuntimeError):
     """No account with a dolphin_id is configured."""
 
@@ -104,6 +115,7 @@ class JobRunner:
             prev_progress: int | None = None
             quota_waits = 0
             infra_retries = 0
+            start_errors: dict[str, str] = {}
             while True:
                 missing = output.missing()
                 if not missing:
@@ -125,6 +137,9 @@ class JobRunner:
                         message = f"image quota on some accounts — next pass in {wait / 60:.0f}m"
                     else:
                         message = f"pass {pass_num} made no progress, {len(missing)} rows left — see logs"
+                        if start_errors and len(start_errors) >= len(sessions):
+                            message = (f"pass {pass_num} made no progress, {len(missing)} rows left — no browser "
+                                       f"session started: {_common_reason(start_errors)}")
                         logger.warning(f"[job] {message}")
                         return await self._finish(JobState.STOPPED, output, pass_num, message, report)
                     logger.warning(f"[job] {message}")
@@ -139,6 +154,7 @@ class JobRunner:
                 prev_progress = current
 
                 pass_num += 1
+                start_errors = {}
                 logger.info(f"[job] {spec.mode} pass {pass_num}: {len(missing)} of {len(spec.rows)} rows left")
                 await report(JobState.RUNNING)
                 try:
@@ -162,7 +178,9 @@ class JobRunner:
                             reference_images=spec.avatars,
                             max_active_browsers=self._settings.max_active_browsers,
                         )
-                        await BatchScheduler(sessions, options, on_change=on_change).run(output.work_items(missing))
+                        scheduler = BatchScheduler(sessions, options, on_change=on_change)
+                        await scheduler.run(output.work_items(missing))
+                        start_errors = scheduler.start_errors
                 except DolphinNotRunningError as e:
                     if infra_retries >= INFRA_MAX_RETRIES:
                         raise
