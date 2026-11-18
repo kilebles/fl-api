@@ -59,7 +59,8 @@ class JobRecord(Base):
     static_image_key: Mapped[str | None] = mapped_column(String(300))
     end_image_key: Mapped[str | None] = mapped_column(String(300), default=None)
     pass_num: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # the recent-jobs list sorts by it; it lies after the big `rows` JSON, so without an index SQLite reads every job's rows
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
 
