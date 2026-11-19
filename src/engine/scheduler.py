@@ -210,6 +210,7 @@ class BatchScheduler:
         self._on_change = on_change
         self._errors = _ErrorRateTracker()
         self._cooldown_until = 0.0
+        self.start_errors: dict[str, str] = {}  # worker → why its browser session did not start
 
     async def run(self, items: list[WorkItem]) -> BatchStats:
         """Process the items; returns when every item settled, the workers gave up, or the watchdog fired."""
@@ -315,6 +316,7 @@ class BatchScheduler:
                     state.fatal = e
                     return
                 except Exception as e:
+                    self.start_errors[w.name] = f"{type(e).__name__}: {e}"
                     logger.error(f"[{w.name}] could not start: {type(e).__name__}: {e} — worker exits")
                     await session.close(stop_browser=True)
                     return
