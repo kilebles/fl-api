@@ -364,6 +364,35 @@ async def test_sync_from_store_restores_meta_and_user_id(tmp_path: Path, monkeyp
     await fresh_db.close()
 
 
+async def test_sync_from_store_on_known_jobs_adds_only_new_files(tmp_path: Path):
+    from src.core.db import Database
+    from src.jobs.repository import JobRepository
+
+    db = Database(f"sqlite+aiosqlite:///{tmp_path / 'db' / 'j.db'}")
+    await db.init()
+    repo = JobRepository(db)
+    store = LocalObjectStore(Settings(_env_file=None, storage_dir=tmp_path / "bucket"))
+    rows = [JobRow(name=str(i), prompt=f"p{i}", image_prompt=f"i{i}") for i in (1, 2, 3)]
+    await repo.create("full", JobRequest(mode=Mode.I2V, rows=rows))
+    await repo.create("part", JobRequest(mode=Mode.I2V, rows=rows))
+    for name in ("1.jpg", "1.mp4", "2.jpg", "2.mp4", "3.skip"):
+        await store.put(b"x", f"jobs/full/{name}", name)
+    await store.put(b"x", "jobs/part/1.jpg", "1.jpg")
+
+    assert await repo.sync_from_store(store) == 0
+    assert len(await repo.files("full")) == 5
+    full = await repo.status(await repo.get("full"))
+    assert full.state is JobState.DONE and full.progress.skipped == 1
+
+    await store.put(b"x", "jobs/part/4.jpg", "4.jpg")
+    assert await repo.sync_from_store(store) == 0
+    part = await repo.get("part")
+    assert [r.name for r in part.job_rows] == ["1", "2", "3", "4"] and part.total == 4
+    assert sorted(f.name for f in await repo.files("part")) == ["1.jpg", "4.jpg"]
+    assert len(await repo.files("full")) == 5
+    await db.close()
+
+
 def test_dolphin_local_api_auto_recovers_on_connect_error(monkeypatch):
     import subprocess
     import httpx

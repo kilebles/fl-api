@@ -1,5 +1,6 @@
 """Jobs and their result files in the database."""
 
+import asyncio
 import json
 import re
 from collections import Counter, defaultdict
@@ -36,6 +37,8 @@ _UUID_STEM_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 
 # Jobs up to this many rows run in the fast lane (ahead of large batches and preempting a running batch).
 FAST_LANE_MAX_ROWS = 20
+# sync_from_store gives the event loop a turn every this many jobs, so the API answers while it runs
+SYNC_YIELD_EVERY = 25
 
 
 class JobRecord(Base):
@@ -273,19 +276,33 @@ class JobRepository:
             files_by_job[job_id].append((filename, path.stem, kind, obj))
 
         async with self._session() as session:
-            existing_jobs = {r.id: r for r in await session.scalars(select(JobRecord))}
+            # `rows` (the big JSON) is loaded only for a job that has files missing from the table — decoding
+            # every job's rows on each start took the event loop for seconds
+            existing_jobs = {
+                r.id: r for r in await session.scalars(select(JobRecord).options(defer(JobRecord.rows)))
+            }
             existing_files = {
                 (jid, name)
                 for jid, name in (await session.execute(select(JobFileRecord.job_id, JobFileRecord.name))).all()
             }
+            # counted once: a pass over every file per job (jobs × files) held the event loop for minutes on start,
+            # and nothing — not even /health — answered meanwhile
+            skips_by_job = Counter(jid for jid, name in existing_files if name.endswith(".skip"))
 
             restored_jobs = 0
             restored_files = 0
             all_job_ids = sorted(set(files_by_job) | set(meta_by_job))
 
-            for job_id in all_job_ids:
-                jfiles = sorted(files_by_job.get(job_id, []), key=lambda x: (natural_key(x[1]), x[0]))
-                row_names = sorted({stem for _, stem, _, _ in jfiles}, key=natural_key)
+            for n, job_id in enumerate(all_job_ids):
+                if n % SYNC_YIELD_EVERY == 0:
+                    await asyncio.sleep(0)
+                known = job_id in existing_jobs
+                if known and all((job_id, f[0]) in existing_files for f in files_by_job.get(job_id, ())):
+                    jfiles = files_by_job.get(job_id, [])
+                    row_names: list[str] = []
+                else:
+                    jfiles = sorted(files_by_job.get(job_id, []), key=lambda x: (natural_key(x[1]), x[0]))
+                    row_names = sorted({stem for _, stem, _, _ in jfiles}, key=natural_key)
                 kinds = {kind for _, _, kind, _ in jfiles}
                 videos_done = sum(1 for _, _, kind, _ in jfiles if kind == "video")
                 images_done = sum(1 for _, _, kind, _ in jfiles if kind == "image")
@@ -381,8 +398,11 @@ class JobRepository:
                 else:
                     record = existing_jobs[job_id]
                     mode = Mode(record.mode)
-                    known_rows = {r.get("name") for r in (record.rows or [])}
-                    missing_rows = [r for r in row_names if r not in known_rows]
+                    missing_rows: list[str] = []
+                    if row_names:
+                        await session.refresh(record, attribute_names=["rows"])
+                        known_rows = {r.get("name") for r in (record.rows or [])}
+                        missing_rows = [r for r in row_names if r not in known_rows]
                     if missing_rows:
                         new_rows = list(record.rows or [])
                         for r in missing_rows:
@@ -397,8 +417,7 @@ class JobRepository:
                         record.rows = new_rows
                         record.total = len(new_rows)
                     final_done = videos_done if MODES[mode].makes_videos else images_done
-                    db_skipped = sum(1 for (jid, fname) in existing_files if jid == job_id and fname.endswith(".skip"))
-                    total_skipped = max(skipped, db_skipped)
+                    total_skipped = max(skipped, skips_by_job[job_id])
                     if record.total > 0 and (final_done + total_skipped >= record.total or final_done >= int(record.total * 0.9)):
                         record.state = JobState.DONE.value
                         record.message = None
