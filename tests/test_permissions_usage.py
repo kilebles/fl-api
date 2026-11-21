@@ -1,0 +1,216 @@
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from src.api.app import create_app
+from tests.test_auth import _mailer, _register_and_verify, _settings
+
+
+def test_tab_permissions_acl_direct_and_gateway(tmp_path: Path):
+    mailer, outbox = _mailer()
+    app = create_app(_settings(tmp_path), mailer=mailer)
+
+    with TestClient(app) as admin_c, TestClient(app) as bob_c:
+        admin = _register_and_verify(
+            admin_c,
+            outbox,
+            username="root_admin",
+            email="admin@example.com",
+            password="admin-password-1",
+        )
+        bob = _register_and_verify(
+            bob_c,
+            outbox,
+            username="bob_editor",
+            email="bob@example.com",
+            password="bob-password-1",
+        )
+        assert admin["allowed_tabs"] is None
+        assert bob["allowed_tabs"] is None
+
+        # Default user (`allowed_tabs=None`) can access standard tabs via direct & gateway verify, but not admin-only limits
+        assert bob_c.get("/api/projects").status_code == 200
+        assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/reels"}).status_code == 200
+        assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/limits/status"}).status_code == 403
+
+        # Admin restricts Bob to ["videos", "voice"]
+        patch = admin_c.patch(
+            f"/api/admin/users/{bob['id']}",
+            json={"allowed_tabs": ["videos", "voice"]},
+        )
+        assert patch.status_code == 200
+        assert patch.json()["allowed_tabs"] == ["videos", "voice"]
+        assert bob_c.get("/api/auth/me").json()["allowed_tabs"] == ["videos", "voice"]
+
+        # Allowed gateway routes succeed
+        assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/reels"}).status_code == 200
+        assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/youtube/uploads"}).status_code == 200
+        assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/voice/jobs"}).status_code == 200
+
+        # Disallowed gateway & direct routes return 403
+        for blocked_uri in (
+            "/api/footage/projects",
+            "/api/scenario/projects?light=1",
+            "/api/prompts/projects",
+            "/api/montage/edits",
+            "/api/limits/status",
+            "/api/jobs",
+        ):
+            res = bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": blocked_uri})
+            assert res.status_code == 403, f"expected 403 for {blocked_uri}, got {res.status_code}"
+
+        assert bob_c.get("/api/infographics/runs").status_code == 403
+        assert bob_c.get("/api/projects").status_code == 403
+
+        # Shared upload endpoint stays available for account avatars
+        up = bob_c.post("/api/uploads", files={"file": ("avatar.png", b"pngdata")})
+        assert up.status_code == 200
+
+        # Shared /api/scenario/options allows either script or analytics, while projects vs analytics are separated
+        assert (
+            admin_c.patch(f"/api/admin/users/{bob['id']}", json={"allowed_tabs": ["analytics"]}).status_code == 200
+        )
+        assert (
+            bob_c.get("/api/auth/verify", headers={"X-Forwarded-Method": "GET", "X-Forwarded-Uri": "/api/scenario/options"})
+            .status_code
+            == 200
+        )
+        assert (
+            bob_c.get(
+                "/api/auth/verify",
+                headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/scenario/analytics"},
+            ).status_code
+            == 200
+        )
+        assert (
+            bob_c.get(
+                "/api/auth/verify",
+                headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/scenario/projects"},
+            ).status_code
+            == 403
+        )
+
+        # Partial admin PATCH omitting allowed_tabs preserves existing allowed_tabs; explicit null resets full access
+        p2 = admin_c.patch(f"/api/admin/users/{bob['id']}", json={"is_active": True})
+        assert p2.status_code == 200 and p2.json()["allowed_tabs"] == ["analytics"]
+        p3 = admin_c.patch(f"/api/admin/users/{bob['id']}", json={"allowed_tabs": None})
+        assert p3.status_code == 200 and p3.json()["allowed_tabs"] is None
+        assert bob_c.get("/api/projects").status_code == 200
+
+
+def test_daily_limits_usage_tracking_and_admin_bypass(tmp_path: Path):
+    mailer, outbox = _mailer()
+    app = create_app(_settings(tmp_path), mailer=mailer)
+
+    with TestClient(app) as admin_c, TestClient(app) as worker_c:
+        admin = _register_and_verify(
+            admin_c,
+            outbox,
+            username="admin_main",
+            email="admin@example.com",
+            password="admin-password-1",
+        )
+        worker = _register_and_verify(
+            worker_c,
+            outbox,
+            username="editor_kate",
+            email="kate@example.com",
+            password="kate-password-1",
+        )
+
+        # Set allowed_tabs + daily launch quota on videos
+        res = admin_c.patch(
+            f"/api/admin/users/{worker['id']}",
+            json={"allowed_tabs": ["videos", "generations", "docs"], "tab_limits": {"videos": 2}},
+        )
+        assert res.status_code == 200
+        assert res.json()["tab_limits"] == {"videos": 2}
+        assert worker_c.get("/api/auth/me").json()["tab_limits"] == {"videos": 2}
+
+        # Non-launch read + mutation on videos do NOT consume launch quota
+        assert (
+            worker_c.get("/api/auth/verify", headers={"X-Forwarded-Method": "GET", "X-Forwarded-Uri": "/api/reels"})
+            .status_code
+            == 200
+        )
+        assert (
+            worker_c.get(
+                "/api/auth/verify",
+                headers={"X-Forwarded-Method": "PUT", "X-Forwarded-Uri": "/api/reels/queue/limits"},
+            ).status_code
+            == 200
+        )
+
+        # 2 launches allowed, 3rd returns 429
+        for _ in range(2):
+            r = worker_c.get(
+                "/api/auth/verify",
+                headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/reels"},
+            )
+            assert r.status_code == 200
+
+        blocked = worker_c.get(
+            "/api/auth/verify",
+            headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/youtube/uploads"},
+        )
+        assert blocked.status_code == 429
+        assert "лимит" in blocked.json()["detail"].lower()
+
+        # Direct Flow job launch increments generations
+        proj = worker_c.post("/api/projects", json={"title": "Канал 1"}).json()
+        job = worker_c.post(
+            "/api/jobs",
+            json={"mode": "t2v", "project_id": proj["id"], "rows": [{"name": "1", "prompt": "city"}]},
+        )
+        assert job.status_code == 201
+
+        # Verify /api/admin/tabs and /api/admin/usage (flushing buffered reads automatically)
+        tabs = admin_c.get("/api/admin/tabs")
+        assert tabs.status_code == 200
+        assert any(t["id"] == "videos" for t in tabs.json())
+
+        report = admin_c.get("/api/admin/usage?days=7")
+        assert report.status_code == 200
+        body = report.json()
+        assert body["totals"]["active_users"] >= 1
+        assert body["totals"]["launches"] == 3  # 2 videos + 1 generations
+        assert body["totals"]["mutations"] == 2  # 1 PUT reels queue + 1 POST projects
+        assert body["totals"]["limit_hits"] == 1
+        assert body["totals"]["requests"] >= 6  # includes buffered GET /api/reels + mutations + launches
+
+        kate_row = next(u for u in body["users"] if u["user_id"] == worker["id"])
+        assert kate_row["launches"] == 3
+        assert kate_row["launches_today"] == 3
+        assert kate_row["limit_hits"] == 1
+        assert kate_row["last_active_at"] is not None
+        videos_entry = next(b for b in kate_row["by_tab"] if b["tab"] == "videos")
+        assert videos_entry["launches"] == 2 and videos_entry["limit"] == 2
+
+        # Filterable event log
+        filtered = admin_c.get(f"/api/admin/usage?days=7&user_id={worker['id']}&tab=videos").json()
+        kinds = [e["kind"] for e in filtered["recent"]]
+        assert "limit_hit" in kinds and "launch" in kinds and "mutation" in kinds
+        assert all(e["tab"] == "videos" and e["user_id"] == worker["id"] for e in filtered["recent"])
+
+        # /api/admin/users exposes launches_today, launches_7d, last_active_at
+        users_list = admin_c.get("/api/admin/users").json()
+        kate_admin = next(u for u in users_list if u["id"] == worker["id"])
+        assert kate_admin["launches_today"] == 3
+        assert kate_admin["launches_7d"] == 3
+        assert kate_admin["last_active_at"] is not None
+
+        # Promote worker to admin -> restrictions and limits bypassed automatically
+        promoted = admin_c.patch(f"/api/admin/users/{worker['id']}", json={"role": "admin"}).json()
+        assert promoted["role"] == "admin"
+        assert promoted["allowed_tabs"] is None and promoted["tab_limits"] == {}
+        assert worker_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/limits/status"}).status_code == 200
+        assert (
+            worker_c.get(
+                "/api/auth/verify",
+                headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/reels"},
+            ).status_code
+            == 200
+        )
+
+        # Admin non-access check
+        assert worker_c.get(f"/api/admin/users/{admin['id']}").status_code in (404, 405)

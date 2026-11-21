@@ -16,10 +16,11 @@ from typing import Any
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from loguru import logger
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, delete, func, select, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
+from src.auth.permissions import serialize_allowed_tabs, serialize_tab_limits
 from src.core.db import Base, Database
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -85,6 +86,8 @@ class UserRecord(Base):
     google_sub: Mapped[str | None] = mapped_column(String(128), unique=True, index=True, default=None)
     role: Mapped[str] = mapped_column(String(16), default="user")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    allowed_tabs_json: Mapped[str | None] = mapped_column(Text, default=None)
+    tab_limits_json: Mapped[str | None] = mapped_column(Text, default=None)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
@@ -1180,8 +1183,12 @@ class AuthService:
         target_id: str,
         role: str | None = None,
         is_active: bool | None = None,
+        allowed_tabs: list[str] | None = None,
+        update_allowed_tabs: bool = False,
+        tab_limits: dict[str, int] | None = None,
+        update_tab_limits: bool = False,
     ) -> UserRecord:
-        """Admin action: change role or active status of a user (prevents self-demotion/self-block)."""
+        """Admin action: change role, active status, tab ACL, or daily tab limits of a user."""
         if role is not None and role not in ("user", "admin"):
             raise AuthError("Недопустимая роль")
         if actor_id and actor_id == target_id:
@@ -1189,6 +1196,9 @@ class AuthService:
                 raise AuthError("Нельзя снять права администратора с самого себя")
             if is_active is False:
                 raise AuthError("Нельзя заблокировать собственный аккаунт")
+
+        encoded_tabs = serialize_allowed_tabs(allowed_tabs) if update_allowed_tabs else None
+        encoded_limits = serialize_tab_limits(tab_limits) if update_tab_limits else None
 
         async with self._session() as session:
             user = await session.get(UserRecord, target_id)
@@ -1201,6 +1211,10 @@ class AuthService:
                 if not is_active:
                     await session.execute(delete(SessionRecord).where(SessionRecord.user_id == target_id))
                     await session.execute(delete(ApiTokenRecord).where(ApiTokenRecord.user_id == target_id))
+            if update_allowed_tabs:
+                user.allowed_tabs_json = encoded_tabs
+            if update_tab_limits:
+                user.tab_limits_json = encoded_limits
             user.updated_at = datetime.now()
             await session.commit()
             return user

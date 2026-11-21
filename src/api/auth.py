@@ -7,12 +7,13 @@ from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
 from src.auth.mailer import ResendMailer
+from src.auth.permissions import APP_TABS, parse_allowed_tabs, parse_tab_limits
 from src.auth.service import (
     API_TOKEN_PREFIX,
     ApiTokenRecord,
@@ -28,7 +29,9 @@ from src.auth.service import (
     sign_oauth_state,
     verify_oauth_state,
 )
+from src.auth.usage import UsageTracker
 from src.core.settings import Settings
+from src.core.time import UtcDatetime
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -43,6 +46,10 @@ admin_router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 def get_auth(request: Request) -> AuthService:
     return request.app.state.auth
+
+
+def get_usage(request: Request) -> UsageTracker:
+    return request.app.state.usage
 
 
 def get_mailer(request: Request) -> ResendMailer:
@@ -138,6 +145,15 @@ def clear_session_cookie(response: Response, request: Request, settings: Setting
     )
 
 
+async def _record_direct_usage_once(request: Request, user: UserRecord) -> None:
+    if getattr(request.state, "_usage_checked", False):
+        return
+    request.state._usage_checked = True
+    usage: UsageTracker | None = getattr(request.app.state, "usage", None)
+    if usage is not None:
+        await usage.check_and_record(user, request.method, request.url.path)
+
+
 async def get_principal(request: Request) -> Principal:
     """Authenticate via signed gateway header, service `API_TOKEN`, or user `fl_session` cookie."""
     settings: Settings = request.app.state.settings
@@ -173,6 +189,7 @@ async def get_principal(request: Request) -> Principal:
         if resolved_key is None:
             raise HTTPException(401, "Недействительный или отозванный ключ MCP")
         user, _ = resolved_key
+        await _record_direct_usage_once(request, user)
         return Principal(user=user, session=None, is_service=False)
 
     raw_cookie = request.cookies.get(settings.auth_cookie_name) or (
@@ -184,6 +201,7 @@ async def get_principal(request: Request) -> Principal:
         resolved = await auth.authenticate_session(raw_cookie)
         if resolved is not None:
             user, sess, renewed = resolved
+            await _record_direct_usage_once(request, user)
             if renewed and request.cookies.get(settings.auth_cookie_name):
                 request.state.renew_session_token = raw_cookie
             return Principal(user=user, session=sess, is_service=False)
@@ -212,6 +230,7 @@ Caller = Annotated[Principal, Depends(get_principal)]
 LoggedUser = Annotated[Principal, Depends(require_user)]
 AdminCaller = Annotated[Principal, Depends(require_admin)]
 Auth = Annotated[AuthService, Depends(get_auth)]
+Usage = Annotated[UsageTracker, Depends(get_usage)]
 Mailer = Annotated[ResendMailer, Depends(get_mailer)]
 
 
@@ -232,6 +251,8 @@ class UserOut(BaseModel):
     email_verified: bool = True
     has_password: bool
     has_google: bool
+    allowed_tabs: list[str] | None = None
+    tab_limits: dict[str, int] = Field(default_factory=dict)
     created_at: datetime
     current_session_id: str | None = None
 
@@ -321,6 +342,11 @@ class AdminUserOut(BaseModel):
     has_password: bool
     has_google: bool
     active_sessions: int
+    allowed_tabs: list[str] | None = None
+    tab_limits: dict[str, int] = Field(default_factory=dict)
+    last_active_at: UtcDatetime | None = None
+    launches_today: int = 0
+    launches_7d: int = 0
     created_at: datetime
 
 
@@ -342,6 +368,103 @@ class EmailVerifyConfirmIn(BaseModel):
 class AdminUserPatch(BaseModel):
     role: Literal["user", "admin"] | None = None
     is_active: bool | None = None
+    allowed_tabs: list[str] | None = None
+    tab_limits: dict[str, int] | None = None
+
+
+class TabDefOut(BaseModel):
+    id: str
+    label: str
+    group: Literal["top", "tools", "bottom"]
+    routes: list[str]
+    color: str
+    dev: bool = False
+
+
+class AdminUsageTotalsOut(BaseModel):
+    active_users: int
+    total_users: int
+    launches: int
+    launches_today: int
+    mutations: int
+    requests: int
+    limit_hits: int
+
+
+class AdminTabUsageOut(BaseModel):
+    tab: str
+    label: str
+    color: str
+    launches: int
+    launches_today: int
+    mutations: int
+    requests: int
+    limit_hits: int
+    unique_users: int
+
+
+class AdminDailyUsageOut(BaseModel):
+    day: str
+    launches: int
+    mutations: int
+    requests: int
+    limit_hits: int
+    active_users: int
+
+
+class AdminUserTabUsageOut(BaseModel):
+    tab: str
+    label: str
+    color: str
+    launches: int
+    launches_today: int
+    requests: int
+    limit: int | None = None
+
+
+class AdminUserUsageOut(BaseModel):
+    user_id: str
+    username: str
+    email: str
+    avatar_url: str | None
+    role: Literal["user", "admin"]
+    is_active: bool
+    allowed_tabs: list[str] | None = None
+    tab_limits: dict[str, int] = Field(default_factory=dict)
+    active_sessions: int
+    last_active_at: UtcDatetime | None = None
+    launches: int
+    launches_today: int
+    mutations: int
+    requests: int
+    limit_hits: int
+    by_tab: list[AdminUserTabUsageOut]
+
+
+class AdminActivityEventOut(BaseModel):
+    id: int
+    user_id: str
+    username: str
+    tab: str
+    tab_label: str
+    tab_color: str
+    kind: Literal["launch", "mutation", "limit_hit"]
+    action: str
+    method: str
+    path: str
+    created_at: UtcDatetime
+
+
+class AdminUsageOut(BaseModel):
+    days: int
+    today: str
+    tz: str
+    tabs: list[TabDefOut]
+    totals: AdminUsageTotalsOut
+    by_tab: list[AdminTabUsageOut]
+    daily: list[AdminDailyUsageOut]
+    users: list[AdminUserUsageOut]
+    recent: list[AdminActivityEventOut]
 
 
 def _resolve_avatar(raw: str | None, request: Request) -> tuple[str | None, str | None]:
@@ -355,6 +478,7 @@ def _resolve_avatar(raw: str | None, request: Request) -> tuple[str | None, str 
 def _user_out(user: UserRecord, request: Request, session_id: str | None = None) -> UserOut:
     avatar_url, avatar_key = _resolve_avatar(user.avatar_url, request)
     uname = display_username(user)
+    is_admin = user.role == "admin"
     return UserOut(
         id=user.id,
         username=uname,
@@ -362,10 +486,12 @@ def _user_out(user: UserRecord, request: Request, session_id: str | None = None)
         name=uname,
         avatar_url=avatar_url,
         avatar_key=avatar_key,
-        role="admin" if user.role == "admin" else "user",
+        role="admin" if is_admin else "user",
         email_verified=bool(user.email_verified_at),
         has_password=bool(user.password_hash),
         has_google=bool(user.google_sub),
+        allowed_tabs=None if is_admin else parse_allowed_tabs(user.allowed_tabs_json),
+        tab_limits={} if is_admin else parse_tab_limits(user.tab_limits_json),
         created_at=user.created_at,
         current_session_id=session_id,
     )
@@ -479,9 +605,10 @@ async def verify_gateway_auth(
     request: Request,
     response: Response,
     auth: Auth,
+    usage: Usage,
     settings: Annotated[Settings, Depends(get_settings_dep)],
 ) -> dict[str, bool]:
-    """Caddy `forward_auth` endpoint: validates session/token and emits signed `X-Fl-Gateway-Auth`."""
+    """Caddy `forward_auth` endpoint: validates session/token, checks tab ACL + daily limits, and emits signed `X-Fl-Gateway-Auth`."""
     orig_method = (request.headers.get("x-forwarded-method") or request.method).upper()
     if orig_method == "OPTIONS":
         return {"ok": True}
@@ -506,6 +633,7 @@ async def verify_gateway_auth(
         if resolved_key is None:
             raise HTTPException(401, "Недействительный или отозванный ключ MCP")
         user, _ = resolved_key
+        await usage.check_and_record(user, orig_method, orig_uri)
         response.headers[GATEWAY_AUTH_HEADER] = sign_oauth_state(
             {
                 "uid": user.id,
@@ -527,6 +655,7 @@ async def verify_gateway_auth(
         resolved = await auth.authenticate_session(raw_cookie)
         if resolved is not None:
             user, _, renewed = resolved
+            await usage.check_and_record(user, orig_method, orig_uri)
             if renewed and request.cookies.get(settings.auth_cookie_name):
                 set_session_cookie(response, request, settings, raw_cookie)
             response.headers[GATEWAY_AUTH_HEADER] = sign_oauth_state(
@@ -1027,31 +1156,86 @@ async def unlink_google(principal: LoggedUser, request: Request, auth: Auth) -> 
     return _user_out(user, request, principal.session.id if principal.session else None)
 
 
-@admin_router.get("/users")
-async def admin_list_users(_admin: AdminCaller, request: Request, auth: Auth) -> list[AdminUserOut]:
-    rows = await auth.list_users()
-    out: list[AdminUserOut] = []
-    for item in rows:
-        u: UserRecord = item["user"]
-        avatar_url, _ = _resolve_avatar(u.avatar_url, request)
-        uname = display_username(u)
-        out.append(
-            AdminUserOut(
-                id=u.id,
-                username=uname,
-                email=u.email,
-                name=uname,
-                avatar_url=avatar_url,
-                role="admin" if u.role == "admin" else "user",
-                is_active=u.is_active,
-                email_verified=bool(u.email_verified_at),
-                has_password=bool(u.password_hash),
-                has_google=bool(u.google_sub),
-                active_sessions=item["active_sessions"],
-                created_at=u.created_at,
-            )
+def _admin_user_out(
+    u: UserRecord,
+    active_sessions: int,
+    summary: dict[str, Any] | None,
+    request: Request,
+) -> AdminUserOut:
+    avatar_url, _ = _resolve_avatar(u.avatar_url, request)
+    uname = display_username(u)
+    is_admin = u.role == "admin"
+    info = summary or {}
+    return AdminUserOut(
+        id=u.id,
+        username=uname,
+        email=u.email,
+        name=uname,
+        avatar_url=avatar_url,
+        role="admin" if is_admin else "user",
+        is_active=u.is_active,
+        email_verified=bool(u.email_verified_at),
+        has_password=bool(u.password_hash),
+        has_google=bool(u.google_sub),
+        active_sessions=active_sessions,
+        allowed_tabs=None if is_admin else parse_allowed_tabs(u.allowed_tabs_json),
+        tab_limits={} if is_admin else parse_tab_limits(u.tab_limits_json),
+        last_active_at=info.get("last_active_at"),
+        launches_today=int(info.get("launches_today", 0)),
+        launches_7d=int(info.get("launches_7d", 0)),
+        created_at=u.created_at,
+    )
+
+
+@admin_router.get("/tabs")
+async def admin_list_tabs(_admin: AdminCaller) -> list[TabDefOut]:
+    return [
+        TabDefOut(
+            id=t.id,
+            label=t.label,
+            group=t.group,
+            routes=list(t.routes),
+            color=t.color,
+            dev=t.dev,
         )
-    return out
+        for t in APP_TABS
+    ]
+
+
+@admin_router.get("/usage")
+async def admin_usage(
+    _admin: AdminCaller,
+    request: Request,
+    usage: Usage,
+    days: int = Query(7, ge=1, le=90),
+    user_id: str | None = Query(None, max_length=64),
+    tab: str | None = Query(None, max_length=32),
+    limit: int = Query(100, ge=1, le=500),
+) -> AdminUsageOut:
+    report = await usage.admin_usage_report(days=days, user_id=user_id, tab=tab, limit=limit)
+    users_out = []
+    for item in report["users"]:
+        raw_avatar = item.pop("raw_avatar_url", None)
+        avatar_url, _ = _resolve_avatar(raw_avatar, request)
+        users_out.append(AdminUserUsageOut(**item, avatar_url=avatar_url))
+    return AdminUsageOut(
+        days=report["days"],
+        today=report["today"],
+        tz=report["tz"],
+        tabs=[TabDefOut(**t) for t in report["tabs"]],
+        totals=AdminUsageTotalsOut(**report["totals"]),
+        by_tab=[AdminTabUsageOut(**item) for item in report["by_tab"]],
+        daily=[AdminDailyUsageOut(**item) for item in report["daily"]],
+        users=users_out,
+        recent=[AdminActivityEventOut(**item) for item in report["recent"]],
+    )
+
+
+@admin_router.get("/users")
+async def admin_list_users(_admin: AdminCaller, request: Request, auth: Auth, usage: Usage) -> list[AdminUserOut]:
+    rows = await auth.list_users()
+    summaries = await usage.user_activity_summaries()
+    return [_admin_user_out(item["user"], item["active_sessions"], summaries.get(item["user"].id), request) for item in rows]
 
 
 @admin_router.patch("/users/{user_id}")
@@ -1061,28 +1245,20 @@ async def admin_patch_user(
     admin: AdminCaller,
     request: Request,
     auth: Auth,
+    usage: Usage,
 ) -> AdminUserOut:
+    fields = body.model_fields_set
     user = await auth.admin_update_user(
         actor_id=admin.user_id,
         target_id=user_id,
         role=body.role,
         is_active=body.is_active,
+        allowed_tabs=body.allowed_tabs,
+        update_allowed_tabs="allowed_tabs" in fields,
+        tab_limits=body.tab_limits,
+        update_tab_limits="tab_limits" in fields,
     )
     rows = await auth.list_users()
     active_sessions = next((r["active_sessions"] for r in rows if r["user"].id == user.id), 0)
-    avatar_url, _ = _resolve_avatar(user.avatar_url, request)
-    uname = display_username(user)
-    return AdminUserOut(
-        id=user.id,
-        username=uname,
-        email=user.email,
-        name=uname,
-        avatar_url=avatar_url,
-        role="admin" if user.role == "admin" else "user",
-        is_active=user.is_active,
-        email_verified=bool(user.email_verified_at),
-        has_password=bool(user.password_hash),
-        has_google=bool(user.google_sub),
-        active_sessions=active_sessions,
-        created_at=user.created_at,
-    )
+    summaries = await usage.user_activity_summaries()
+    return _admin_user_out(user, active_sessions, summaries.get(user.id), request)

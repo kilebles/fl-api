@@ -24,6 +24,7 @@ from src.api.prompts import router as prompts_router
 from src.api.routes import router
 from src.api.share import link_router, shared_router
 from src.auth.mailer import MailDeliveryError, ResendMailer
+from src.auth.permissions import TabAccessDeniedError, TabLimitExceededError
 from src.auth.service import (
     AccountDisabledError,
     ApiTokenNotFoundError,
@@ -36,6 +37,7 @@ from src.auth.service import (
     UsernameAlreadyExistsError,
     UserNotFoundError,
 )
+from src.auth.usage import UsageTracker
 from src.avatars.angles import AvatarBusyError, AvatarStudio, ReferenceAnalyzer
 from src.avatars.service import AvatarNotFoundError, AvatarService
 from src.core.db import Database
@@ -78,6 +80,7 @@ def create_app(
             admin_emails=settings.admin_emails,
             first_user_admin=settings.first_user_admin,
         )
+        usage = UsageTracker(db)
         queue = JobQueue(runner or JobRunner(settings, accounts), JobRepository(db), store, settings.work_dir)
         llm_client = llm or LLMClient(settings.google_api_key, settings.openai_api_key)
         prompts = PromptService(
@@ -89,6 +92,7 @@ def create_app(
         app.state.settings = settings
         app.state.oauth_secret = settings.auth_secret or secrets.token_hex(32)
         app.state.auth = auth
+        app.state.usage = usage
         app.state.mailer = mailer or ResendMailer(settings.resend_api_key, settings.resend_from)
         app.state.accounts = accounts
         app.state.objects = store
@@ -109,6 +113,7 @@ def create_app(
             await infographics.stop()
             await prompts.stop()
             await queue.stop()
+            await usage.flush()
             await db.close()
 
     app = FastAPI(title="fl-api", lifespan=lifespan)
@@ -171,8 +176,13 @@ def create_app(
         return JSONResponse({"detail": str(exc)}, status_code=401)
 
     @app.exception_handler(AccountDisabledError)
-    async def _disabled(request: Request, exc: AccountDisabledError) -> JSONResponse:
+    @app.exception_handler(TabAccessDeniedError)
+    async def _disabled(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=403)
+
+    @app.exception_handler(TabLimitExceededError)
+    async def _tab_limit_exceeded(request: Request, exc: TabLimitExceededError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=429)
 
     @app.exception_handler(EmailAlreadyExistsError)
     @app.exception_handler(UsernameAlreadyExistsError)
