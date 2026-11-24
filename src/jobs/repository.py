@@ -52,7 +52,6 @@ class JobRecord(Base):
     strategy: Mapped[str] = mapped_column(String(16))
     state: Mapped[str] = mapped_column(String(16), index=True)
     message: Mapped[str | None] = mapped_column(Text)
-    rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
     total: Mapped[int] = mapped_column(Integer)
     duration: Mapped[int | None] = mapped_column(Integer, default=None)
     aspect_ratio: Mapped[str | None] = mapped_column(String(16), default=None)
@@ -62,10 +61,13 @@ class JobRecord(Base):
     static_image_key: Mapped[str | None] = mapped_column(String(300))
     end_image_key: Mapped[str | None] = mapped_column(String(300), default=None)
     pass_num: Mapped[int] = mapped_column(Integer, default=0)
-    # the recent-jobs list sorts by it; it lies after the big `rows` JSON, so without an index SQLite reads every job's rows
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # The big JSON (megabytes per batch) stays the LAST column: to read a column that lies after it SQLite walks the
+    # whole overflow chain of `rows`, so a list of one user's jobs read every batch they ever made (444 MB on the
+    # server — 25+ s on a cold cache, the site got 504). `tail` makes Database.init keep it last in an existing table.
+    rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON, info={"tail": True})
 
     @property
     def job_rows(self) -> list[JobRow]:
