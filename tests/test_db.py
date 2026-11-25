@@ -98,7 +98,7 @@ async def test_big_rows_json_is_moved_to_the_end_of_an_existing_table(tmp_path):
     await db.init()
 
     names = await _columns(db)
-    assert names[-1] == "rows" and "rows__tail" not in names and len(names) == 21
+    assert names[-1] == "rows" and "rows__tail" not in names and len(names) == 22
     async with db.session() as session:
         job = await session.get(JobRecord, "job2")
         assert job.title == "rome 2" and job.user_id == "u1" and job.total == 40 and job.pass_num == 1
@@ -158,7 +158,7 @@ async def test_failed_move_leaves_the_table_as_it_was(tmp_path):
     async with db.engine.begin() as conn:  # a view on the column: SQLite refuses to drop it
         await conn.execute(text("CREATE VIEW job_rows AS SELECT id, rows FROM jobs"))
     await db.init()  # no error: the API starts, the list is only slower
-    assert await _columns(db) == before
+    assert (await _columns(db))[:len(before)] == before  # columns added to the model since come after, rows stays
     async with db.session() as session:
         assert len((await session.get(JobRecord, "job0")).rows) == 40
     assert [r.id for r in await JobRepository(db).recent(10, user_id="u1")] == ["job1", "job0"]

@@ -11,6 +11,13 @@ def utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def naive_utc(dt: datetime | None) -> datetime | None:
+    """A datetime → naive UTC (an aware one is converted; a naive one is taken as UTC already)."""
+    if dt is None or dt.tzinfo is None:
+        return dt
+    return dt.astimezone(UTC).replace(tzinfo=None)
+
+
 def parse_naive_utc(raw: str | None) -> datetime:
     """Parse an ISO-8601 string into naive UTC, falling back to `utcnow()`."""
     if not isinstance(raw, str) or not raw.strip():

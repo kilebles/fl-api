@@ -124,6 +124,11 @@ class JobRequest(BaseModel):
     avatar: str | None = Field(default=None, description="i2i2v: key of the primary reference picture")
     avatar_keys: list[str] | None = Field(default=None, max_length=8, description="Ordered multi-angle avatar reference keys")
     video_model_key: str | None = Field(default=None, description="Override of the mode's video model")
+    queue_at: datetime | None = Field(
+        default=None,
+        description="Place in the queue as if the job was created at this time (within its lane): fl-reel sends the "
+        "reel's creation, so every chunk of an earlier reel — its fallbacks too — runs before a newer reel's",
+    )
 
     @model_validator(mode="after")
     def _check(self) -> "JobRequest":

@@ -65,6 +65,9 @@ POST /api/jobs (JobRequest) → jobs table (queued) → JobQueue worker:
 ```
 
 - A restart re-queues running jobs; `retry` re-queues stopped/failed/cancelled ones — only unfinished rows run.
+- Queue order: fast lane (≤ `FAST_LANE_MAX_ROWS` rows) first, then `coalesce(queue_at, created_at)`: fl-reel sends the reel's
+  creation as `JobRequest.queue_at`, so an earlier reel's chunks (fallbacks too) run before a newer reel's; its shot-check
+  replacements go a week earlier — first.
 
 - `ACCOUNTS_ENABLED` limits jobs to some accounts (default: every account with a dolphin_id).
 - **Strategy.PARALLEL**: one `AccountSession` per account (single-account `DolphinAntyManager`); rotation restarts the same profile, an account on cooldown just stops working.
