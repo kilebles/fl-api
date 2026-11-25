@@ -951,3 +951,27 @@ async def test_fast_lane_priority_and_preempts_large_batch(tmp_path: Path, monke
     assert s_fast1.finished_at <= s_batch.finished_at
     assert s_fast2.finished_at <= s_batch.finished_at
     await repo.close()
+
+
+async def test_queue_at_keeps_one_reels_chunks_together(tmp_path: Path, monkeypatch):
+    """fl-reel sends the reel's creation as queue_at: an earlier reel's fallback chunk goes before a newer reel's
+    chunks queued earlier; jobs without it keep their creation order; the fast lane stays first."""
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    queue, repo, store = await _queue(tmp_path, _runner_with(tmp_path, monkeypatch, [FakeSession("a", tmp_path / "tmp")]))
+    rows = lambda p, n=2: [JobRow(name=f"{p}{i}", image_prompt=f"{p}{i}") for i in range(n)]  # noqa: E731
+    reel_a = datetime.now(UTC) - timedelta(hours=2)
+    reel_b = reel_a + timedelta(minutes=5)
+    b1 = await queue.submit(JobRequest(mode=Mode.IMG, rows=rows("b"), title="B — ИИ-кадры", queue_at=reel_b))
+    plain = await queue.submit(JobRequest(mode=Mode.IMG, rows=rows("s"), title="сайт"))
+    a_fallback = await queue.submit(JobRequest(mode=Mode.IMG, rows=rows("a"), title="A — запасные", queue_at=reel_a))
+    big = await queue.submit(JobRequest(mode=Mode.IMG, rows=rows("x", 25), title="пакет", queue_at=reel_a - timedelta(days=1)))
+    review = await queue.submit(JobRequest(mode=Mode.IMG, rows=rows("r", 1), title="B — замены",
+                                           queue_at=reel_b - timedelta(days=7)))
+    order = await repo.queued_ids()
+    assert order == [review.id, a_fallback.id, b1.id, plain.id, big.id]
+    assert (await repo.get(a_fallback.id)).queue_at == reel_a.replace(tzinfo=None)
+    meta = json.loads((await store.get_bytes(f"jobs/{a_fallback.id}/meta.json")).decode("utf-8"))
+    assert meta["queue_at"].startswith(reel_a.replace(tzinfo=None).isoformat()[:19])
+    await repo.close()

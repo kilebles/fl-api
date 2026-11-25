@@ -112,6 +112,10 @@ def _move_tail_columns(conn: Connection) -> int:
 def _move_last(conn: Connection, table: str, name: str, kind: str) -> int:
     names = [c["name"] for c in inspect(conn).get_columns(table)]
     spare = name + TAIL_SUFFIX
+    if spare in names and name in names and names[-1] != spare:
+        # an interrupted move left the spare and a column was added after it: the copy starts again at the end
+        conn.execute(text(f'ALTER TABLE {table} DROP COLUMN "{spare}"'))
+        names.remove(spare)
     if spare not in names and (name not in names or names[-1] == name):
         return 0
     started = time.monotonic()

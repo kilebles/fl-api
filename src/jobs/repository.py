@@ -26,7 +26,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, defer, mapped_column
 
 from src.core.db import Base, Database
-from src.core.time import parse_naive_utc, utcnow
+from src.core.time import naive_utc, parse_naive_utc, utcnow
 from src.core.titles import unique_title
 from src.jobs.models import JobProgress, JobRequest, JobRow, JobState, JobStatus
 from src.jobs.modes import MODES, Mode, Strategy
@@ -62,6 +62,8 @@ class JobRecord(Base):
     end_image_key: Mapped[str | None] = mapped_column(String(300), default=None)
     pass_num: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    # place in the queue (within the lane) as if created then; None — created_at (JobRequest.queue_at)
+    queue_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     started_at: Mapped[datetime | None] = mapped_column(DateTime)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
     # The big JSON (megabytes per batch) stays the LAST column: to read a column that lies after it SQLite walks the
@@ -143,6 +145,7 @@ class JobRepository:
                 end_image_key=request.end_image,
                 pass_num=0,
                 created_at=utcnow(),
+                queue_at=naive_utc(request.queue_at),
             )
             session.add(record)
             await session.commit()
@@ -163,7 +166,10 @@ class JobRepository:
 
     @staticmethod
     def _queue_order():
-        return (case((JobRecord.total <= FAST_LANE_MAX_ROWS, 0), else_=1), JobRecord.created_at)
+        """Fast lane first; inside a lane — by queue_at (fl-reel: the reel's creation, so one reel's chunks don't
+        interleave with a newer reel's), else by creation."""
+        return (case((JobRecord.total <= FAST_LANE_MAX_ROWS, 0), else_=1),
+                func.coalesce(JobRecord.queue_at, JobRecord.created_at), JobRecord.created_at)
 
     async def next_queued(self) -> JobRecord | None:
         async with self._session() as session:
@@ -318,6 +324,7 @@ class JobRepository:
                         except Exception as e:
                             logger.warning(f"[repo] could not read {meta_by_job[job_id]}: {e}")
 
+                    queue_at = None
                     if meta:
                         mode = Mode(meta.get("mode", Mode.I2V.value))
                         rows = meta.get("rows") or [{"name": r, "prompt": f"Сцена {r}", "image_prompt": f"Кадр {r}"} for r in row_names]
@@ -334,6 +341,8 @@ class JobRepository:
                         end_image_key = meta.get("end_image_key")
                         created_raw = meta.get("created_at")
                         created_at = parse_naive_utc(created_raw if isinstance(created_raw, str) else None)
+                        queue_raw = meta.get("queue_at")
+                        queue_at = parse_naive_utc(queue_raw) if isinstance(queue_raw, str) and queue_raw else None
                     else:
                         if not jfiles:
                             continue
@@ -391,6 +400,7 @@ class JobRepository:
                         end_image_key=end_image_key,
                         pass_num=1,
                         created_at=created_at,
+                        queue_at=queue_at,
                         started_at=created_at,
                         finished_at=finished_at,
                     )

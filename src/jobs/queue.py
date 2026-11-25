@@ -108,6 +108,7 @@ class JobQueue:
             "static_image_key": record.static_image_key,
             "end_image_key": record.end_image_key,
             "created_at": f"{record.created_at.isoformat()}Z",
+            **({"queue_at": f"{record.queue_at.isoformat()}Z"} if record.queue_at else {}),
         }
         try:
             await self._objects.put(
