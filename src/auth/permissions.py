@@ -153,6 +153,14 @@ def _normalize_path(raw_uri: str) -> str:
     return path
 
 
+# «Озвучка», которая нужна вкладке «Ролики» (шаг «Озвучка» мастера): без задач озвучки и проектов
+VOICE_FOR_REELS = ("/api/voice/profiles", "/api/voice/voices", "/api/voice/languages", "/api/voice/models")
+
+
+def _under(path: str, prefixes: tuple[str, ...]) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+
 def _is_cancel_or_stop(path: str) -> bool:
     return path.endswith("/cancel") or path.endswith("/stop")
 
@@ -208,6 +216,10 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
     if path == "/api/uploads" or path.startswith("/api/uploads/"):
         return RoutePolicy(kind="ignore")
 
+    if path.startswith("/api/reels/queue/limits") and m in _MUTATING_METHODS:
+        # сколько роликов сервер ведёт сразу — настройка сервера, не клиента
+        return RoutePolicy(admin_only=True, tab="videos", kind="mutation", action="Очередь роликов")
+
     if path == "/api/reels" or path.startswith("/api/reels/"):
         if m == "POST" and not _is_cancel_or_stop(path) and "/queue/" not in path:
             action = "Новый ролик" if path == "/api/reels" else "Запуск/рендер ролика"
@@ -255,8 +267,9 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         )
 
     if path == "/api/scenario" or path.startswith("/api/scenario/"):
+        # ниши и настройки «Сценария» нужны и мастеру «Нового ролика» (шаги «Ниша» и «Сценарий»)
         return RoutePolicy(
-            required_any=("script", "analytics"),
+            required_any=("script", "analytics", "videos"),
             tab="script",
             kind="mutation" if m in _MUTATING_METHODS else "read",
             action="Ниши сценариев" if m in _MUTATING_METHODS else None,
@@ -274,6 +287,19 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
             mutation_label="Промпты",
         )
 
+    if _under(path, VOICE_FOR_REELS) and not (path.startswith("/api/voice/voices") and m in _MUTATING_METHODS):
+        # шаг «Озвучка» мастера «Нового ролика»: профили (и их правка), голоса с образцами, языки, модели;
+        # добавлять голоса в библиотеку и запускать озвучку — только с вкладкой «Озвучка»
+        return _classify_mutation(
+            m,
+            path,
+            tab="voice",
+            required_any=("voice", "videos"),
+            launch=(),
+            launch_label="Озвучка",
+            mutation_label="Профиль озвучки",
+        )
+
     if path == "/api/voice" or path.startswith("/api/voice/"):
         return _classify_mutation(
             m,
@@ -285,6 +311,10 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
             launch_label="Озвучка",
             mutation_label="Настройка озвучки",
         )
+
+    if path == "/api/footage/options" and m not in _MUTATING_METHODS:
+        # «Видео и исторические кадры» мастера «Нового ролика» — «Оживление картинок» из настроек «Поиска видео»
+        return RoutePolicy(required_any=("footage", "videos"), tab="footage", kind="read")
 
     if path == "/api/footage" or path.startswith("/api/footage/"):
         return _classify_mutation(
@@ -327,6 +357,10 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
             mutation_label="Монтаж",
         )
 
+    if path == "/api/montage/options" and m not in _MUTATING_METHODS:
+        # стили и палитры инфографики — шаги «Раскадровка» и «Монтаж» мастера «Нового ролика»
+        return RoutePolicy(required_any=("edit", "graphics", "videos"), tab="edit", kind="read")
+
     if path == "/api/montage" or path.startswith("/api/montage/"):
         return RoutePolicy(
             required_any=("edit", "graphics"),
@@ -350,7 +384,7 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
     if path == "/api/avatars" or path.startswith("/api/avatars/"):
         if m not in _MUTATING_METHODS:
             return RoutePolicy(
-                required_any=("avatars", "generations", "prompts"),
+                required_any=("avatars", "generations", "prompts", "videos"),  # «Ведущий» мастера «Нового ролика»
                 tab="avatars",
                 kind="read",
             )
@@ -366,8 +400,9 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         return RoutePolicy(required_any=("avatars",), tab="avatars", kind="mutation", action="Аватар")
 
     if path == "/api/projects" or path.startswith("/api/projects/"):
+        # проекты («ролики» в меню слева) фильтруют и «Ролики», и «Монтаж»
         return RoutePolicy(
-            required_any=("generations", "prompts", "graphics", "avatars", "library"),
+            required_any=("generations", "prompts", "graphics", "avatars", "library", "videos", "edit"),
             tab="generations",
             kind="mutation" if m in _MUTATING_METHODS else "read",
             action="Проекты" if m in _MUTATING_METHODS else None,

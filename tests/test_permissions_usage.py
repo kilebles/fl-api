@@ -60,7 +60,7 @@ def test_tab_permissions_acl_direct_and_gateway(tmp_path: Path):
             assert res.status_code == 403, f"expected 403 for {blocked_uri}, got {res.status_code}"
 
         assert bob_c.get("/api/infographics/runs").status_code == 403
-        assert bob_c.get("/api/projects").status_code == 403
+        assert bob_c.get("/api/projects").status_code == 200  # проекты фильтруют и «Ролики»
 
         # Shared upload endpoint stays available for account avatars
         up = bob_c.post("/api/uploads", files={"file": ("avatar.png", b"pngdata")})
@@ -96,6 +96,48 @@ def test_tab_permissions_acl_direct_and_gateway(tmp_path: Path):
         p3 = admin_c.patch(f"/api/admin/users/{bob['id']}", json={"allowed_tabs": None})
         assert p3.status_code == 200 and p3.json()["allowed_tabs"] is None
         assert bob_c.get("/api/projects").status_code == 200
+
+
+def test_reels_tab_covers_new_reel_wizard(tmp_path: Path):
+    """Клиент только с «Роликами» и «Монтажом»: мастер «Нового ролика» берёт ниши «Сценария», профили и голоса
+    «Озвучки», аватары, настройки «Поиска видео» и «Монтажа» — без вкладок этих модулей; запуски модулей и
+    очередь роликов сервера ему закрыты."""
+    mailer, outbox = _mailer()
+    app = create_app(_settings(tmp_path), mailer=mailer)
+    with TestClient(app) as admin_c, TestClient(app) as cli_c:
+        _register_and_verify(admin_c, outbox, username="root_admin", email="admin@example.com", password="admin-password-1")
+        cli = _register_and_verify(cli_c, outbox, username="client_one", email="c@example.com", password="client-password-1")
+        assert admin_c.patch(f"/api/admin/users/{cli['id']}", json={"allowed_tabs": ["videos", "edit"]}).status_code == 200
+
+        def code(method: str, uri: str) -> int:
+            return cli_c.get("/api/auth/verify", headers={"X-Forwarded-Method": method, "X-Forwarded-Uri": uri}).status_code
+
+        allowed = [
+            ("GET", "/api/scenario/niches"), ("GET", "/api/scenario/options"), ("POST", "/api/scenario/niches"),
+            ("POST", "/api/scenario/niches/rim/notes"), ("DELETE", "/api/scenario/niches/rim"),
+            ("GET", "/api/voice/profiles"), ("POST", "/api/voice/profiles"), ("PATCH", "/api/voice/profiles/p1"),
+            ("DELETE", "/api/voice/profiles/p9"), ("GET", "/api/voice/voices"), ("GET", "/api/voice/voices/v1/sample"),
+            ("GET", "/api/voice/languages?profile_id=p1"), ("GET", "/api/voice/models"),
+            ("GET", "/api/avatars"), ("GET", "/api/footage/options"), ("GET", "/api/montage/options"),
+            ("GET", "/api/reels/queue"), ("POST", "/api/reels"), ("GET", "/api/projects"),
+        ]
+        for m, uri in allowed:
+            assert code(m, uri) == 200, f"{m} {uri}"
+        blocked = [
+            ("GET", "/api/scenario/projects"), ("POST", "/api/scenario/projects"), ("POST", "/api/voice/voices"),
+            ("POST", "/api/voice/voices/check"), ("GET", "/api/voice/jobs"), ("POST", "/api/voice/jobs"),
+            ("POST", "/api/avatars"), ("GET", "/api/footage/projects"), ("POST", "/api/footage/projects"),
+            ("PUT", "/api/reels/queue/limits"), ("GET", "/api/prompts/projects"), ("GET", "/api/jobs"),
+        ]
+        for m, uri in blocked:
+            assert code(m, uri) == 403, f"{m} {uri}"
+        # «Монтаж» без «Роликов» не получает их доступ к «Сценарию» и «Озвучке»
+        assert admin_c.patch(f"/api/admin/users/{cli['id']}", json={"allowed_tabs": ["edit"]}).status_code == 200
+        assert code("GET", "/api/scenario/niches") == 403 and code("GET", "/api/voice/profiles") == 403
+        assert code("GET", "/api/projects") == 200
+        # админ меняет очередь роликов
+        assert admin_c.get("/api/auth/verify", headers={"X-Forwarded-Method": "PUT",
+                                                         "X-Forwarded-Uri": "/api/reels/queue/limits"}).status_code == 200
 
 
 def test_daily_limits_usage_tracking_and_admin_bypass(tmp_path: Path):
@@ -136,7 +178,7 @@ def test_daily_limits_usage_tracking_and_admin_bypass(tmp_path: Path):
         assert (
             worker_c.get(
                 "/api/auth/verify",
-                headers={"X-Forwarded-Method": "PUT", "X-Forwarded-Uri": "/api/reels/queue/limits"},
+                headers={"X-Forwarded-Method": "PATCH", "X-Forwarded-Uri": "/api/reels/r1"},
             ).status_code
             == 200
         )
