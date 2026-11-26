@@ -264,3 +264,29 @@ def test_daily_limits_usage_tracking_and_admin_bypass(tmp_path: Path):
 
         # Admin non-access check
         assert worker_c.get(f"/api/admin/users/{admin['id']}").status_code in (404, 405)
+
+
+def test_new_clients_get_default_tabs_and_gateway_marks_team(tmp_path: Path):
+    """DEFAULT_USER_TABS=videos,edit: первый (админ) — все вкладки, новый пользователь — только «Ролики» и «Монтаж»;
+    verify подписывает `team` — модули по нему показывают клиенту только его записи."""
+    from src.auth.service import verify_oauth_state
+
+    mailer, outbox = _mailer()
+    app = create_app(_settings(tmp_path, default_user_tabs=["videos", "edit"], auth_secret="s3cret"), mailer=mailer)
+    with TestClient(app) as admin_c, TestClient(app) as cli_c:
+        admin = _register_and_verify(admin_c, outbox, username="root_admin", email="admin@example.com", password="admin-password-1")
+        cli = _register_and_verify(cli_c, outbox, username="client_one", email="c@example.com", password="client-password-1")
+        assert admin["role"] == "admin" and admin["allowed_tabs"] is None
+        assert cli["role"] == "user" and cli["allowed_tabs"] == ["videos", "edit"]
+
+        def gw(c: TestClient) -> dict:
+            r = c.get("/api/auth/verify", headers={"X-Forwarded-Method": "GET", "X-Forwarded-Uri": "/api/reels"})
+            assert r.status_code == 200
+            return verify_oauth_state(r.headers["X-Fl-Gateway-Auth"], "s3cret")
+
+        assert gw(admin_c)["team"] is True
+        g = gw(cli_c)
+        assert g["team"] is False and g["uid"] == cli["id"] and g["role"] == "user"
+        # админ открыл клиенту все вкладки — он команда
+        assert admin_c.patch(f"/api/admin/users/{cli['id']}", json={"allowed_tabs": None}).status_code == 200
+        assert gw(cli_c)["team"] is True

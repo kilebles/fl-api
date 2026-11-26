@@ -145,6 +145,12 @@ def clear_session_cookie(response: Response, request: Request, settings: Setting
     )
 
 
+def is_team(user: UserRecord) -> bool:
+    """Команда: админ или пользователь без ограничения вкладок. Модули по `team` в `X-Fl-Gateway-Auth` решают, показывать ли
+    записи других пользователей (клиент видит только свои ролики, монтажи, ниши, профили)."""
+    return user.role == "admin" or user.allowed_tabs_json is None
+
+
 async def _record_direct_usage_once(request: Request, user: UserRecord) -> None:
     if getattr(request.state, "_usage_checked", False):
         return
@@ -640,6 +646,7 @@ async def verify_gateway_auth(
                 "email": user.email,
                 "username": display_username(user),
                 "role": user.role,
+                "team": is_team(user),
                 "iat": int(time.time()),
             },
             secret,
@@ -664,6 +671,7 @@ async def verify_gateway_auth(
                     "email": user.email,
                     "username": display_username(user),
                     "role": user.role,
+                    "team": is_team(user),
                     "iat": int(time.time()),
                 },
                 secret,
