@@ -388,16 +388,17 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
                 tab="avatars",
                 kind="read",
             )
+        # «Новый аватар» прямо в шаге «Ведущий» мастера «Нового ролика» — аватары у каждого пользователя свои
         if m == "POST" and (
             path in ("/api/avatars/generate", "/api/avatars/analyze-reference") or path.endswith("/angles")
         ):
             return RoutePolicy(
-                required_any=("avatars",),
+                required_any=("avatars", "videos"),
                 tab="avatars",
                 kind="launch",
                 action="Генерация аватара",
             )
-        return RoutePolicy(required_any=("avatars",), tab="avatars", kind="mutation", action="Аватар")
+        return RoutePolicy(required_any=("avatars", "videos"), tab="avatars", kind="mutation", action="Аватар")
 
     if path == "/api/projects" or path.startswith("/api/projects/"):
         # проекты («ролики» в меню слева) фильтруют и «Ролики», и «Монтаж»
