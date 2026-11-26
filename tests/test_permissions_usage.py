@@ -100,8 +100,8 @@ def test_tab_permissions_acl_direct_and_gateway(tmp_path: Path):
 
 def test_reels_tab_covers_new_reel_wizard(tmp_path: Path):
     """Клиент только с «Роликами» и «Монтажом»: мастер «Нового ролика» берёт ниши «Сценария», профили и голоса
-    «Озвучки», аватары, настройки «Поиска видео» и «Монтажа» — без вкладок этих модулей; запуски модулей и
-    очередь роликов сервера ему закрыты."""
+    «Озвучки», аватары (и создаёт свои), настройки «Поиска видео» и «Монтажа» — без вкладок этих модулей; запуски
+    модулей и очередь роликов сервера ему закрыты."""
     mailer, outbox = _mailer()
     app = create_app(_settings(tmp_path), mailer=mailer)
     with TestClient(app) as admin_c, TestClient(app) as cli_c:
@@ -120,13 +120,15 @@ def test_reels_tab_covers_new_reel_wizard(tmp_path: Path):
             ("GET", "/api/voice/languages?profile_id=p1"), ("GET", "/api/voice/models"),
             ("GET", "/api/avatars"), ("GET", "/api/footage/options"), ("GET", "/api/montage/options"),
             ("GET", "/api/reels/queue"), ("POST", "/api/reels"), ("GET", "/api/projects"),
+            ("POST", "/api/avatars"), ("PATCH", "/api/avatars/a1"), ("POST", "/api/avatars/generate"),
+            ("POST", "/api/avatars/analyze-reference"), ("POST", "/api/avatars/a1/angles"),
         ]
         for m, uri in allowed:
             assert code(m, uri) == 200, f"{m} {uri}"
         blocked = [
             ("GET", "/api/scenario/projects"), ("POST", "/api/scenario/projects"), ("POST", "/api/voice/voices"),
             ("POST", "/api/voice/voices/check"), ("GET", "/api/voice/jobs"), ("POST", "/api/voice/jobs"),
-            ("POST", "/api/avatars"), ("GET", "/api/footage/projects"), ("POST", "/api/footage/projects"),
+            ("GET", "/api/footage/projects"), ("POST", "/api/footage/projects"),
             ("PUT", "/api/reels/queue/limits"), ("GET", "/api/prompts/projects"), ("GET", "/api/jobs"),
         ]
         for m, uri in blocked:
@@ -134,6 +136,7 @@ def test_reels_tab_covers_new_reel_wizard(tmp_path: Path):
         # «Монтаж» без «Роликов» не получает их доступ к «Сценарию» и «Озвучке»
         assert admin_c.patch(f"/api/admin/users/{cli['id']}", json={"allowed_tabs": ["edit"]}).status_code == 200
         assert code("GET", "/api/scenario/niches") == 403 and code("GET", "/api/voice/profiles") == 403
+        assert code("POST", "/api/avatars/generate") == 403
         assert code("GET", "/api/projects") == 200
         # админ меняет очередь роликов
         assert admin_c.get("/api/auth/verify", headers={"X-Forwarded-Method": "PUT",
