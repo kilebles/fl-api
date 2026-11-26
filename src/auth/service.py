@@ -305,8 +305,11 @@ class AuthService:
         admin_emails: list[str] | None = None,
         first_user_admin: bool = True,
         email_cooldown_seconds: int = 45,
+        default_tabs: list[str] | None = None,
     ) -> None:
         self._session = db.session
+        # вкладки нового пользователя (клиента): на продаже — «Ролики» и «Монтаж»; пусто — все
+        self._default_tabs = [t.strip() for t in (default_tabs or []) if t and t.strip()]
         self._lifetime = timedelta(days=max(session_days, 1))
         self._admin_emails = {e.strip().lower() for e in (admin_emails or []) if e.strip()}
         self._first_user_admin = first_user_admin
@@ -1336,6 +1339,10 @@ class AuthService:
             user.role = "admin"
         if is_first_verified and user.role == "admin":
             await self._claim_unowned_records(session, user.id)
+        if user.role != "admin" and user.allowed_tabs_json is None and self._default_tabs:
+            from src.auth.permissions import serialize_allowed_tabs
+
+            user.allowed_tabs_json = serialize_allowed_tabs(self._default_tabs)
 
     async def _generate_unique_username(self, session: Any, seed: str) -> str:
         raw = re.sub(r"[^a-z0-9._-]", "", seed.lower()).strip("._-")

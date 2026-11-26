@@ -83,9 +83,11 @@ class Settings(BaseSettings):
     resend_from: str = Field(default="Motion Pr <noreply@updates.tunnlx.com>", description="Verified sender address for Resend emails")
     admin_emails: Annotated[list[str], NoDecode] = Field(default=[], description="Emails that are automatically granted the admin role")
     first_user_admin: bool = Field(default=True, description="Grant admin role to the first registered user and claim legacy unowned rows")
+    default_user_tabs: Annotated[list[str], NoDecode] = Field(
+        default=[], description="Tabs a newly registered non-admin user gets (e.g. videos,edit for clients); empty — all tabs")
     cors_origins: Annotated[list[str], NoDecode] = Field(default=["http://localhost:3000", "http://127.0.0.1:3000"], description="Origins of the web frontend")
 
-    @field_validator("accounts_enabled", "admin_emails", "cors_origins", "image_model_names", mode="before")
+    @field_validator("accounts_enabled", "admin_emails", "cors_origins", "image_model_names", "default_user_tabs", mode="before")
     @classmethod
     def _parse_str_list(cls, value: Any) -> list[str]:
         if value is None:
