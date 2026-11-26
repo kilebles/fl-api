@@ -44,7 +44,7 @@ def test_tab_permissions_acl_direct_and_gateway(tmp_path: Path):
 
         # Allowed gateway routes succeed
         assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/reels"}).status_code == 200
-        assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/youtube/uploads"}).status_code == 200
+        assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/youtube/uploads"}).status_code == 403  # только админам
         assert bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": "/api/voice/jobs"}).status_code == 200
 
         # Disallowed gateway & direct routes return 403
@@ -125,7 +125,12 @@ def test_reels_tab_covers_new_reel_wizard(tmp_path: Path):
         ]
         for m, uri in allowed:
             assert code(m, uri) == 200, f"{m} {uri}"
+        allowed_info = [("GET", "/api/montage/infographics?light=1"), ("POST", "/api/montage/infographics")]
+        for m, uri in allowed_info:
+            assert code(m, uri) == 200, f"{m} {uri}"   # «Инфографика» на странице «Монтаж»
         blocked = [
+            ("GET", "/api/infographics/runs"), ("GET", "/api/youtube/uploads"), ("POST", "/api/youtube/uploads"),
+            ("GET", "/api/youtube/octo/profiles"),
             ("GET", "/api/scenario/projects"), ("POST", "/api/scenario/projects"), ("POST", "/api/voice/voices"),
             ("POST", "/api/voice/voices/check"), ("GET", "/api/voice/jobs"), ("POST", "/api/voice/jobs"),
             ("GET", "/api/footage/projects"), ("POST", "/api/footage/projects"),
@@ -196,7 +201,7 @@ def test_daily_limits_usage_tracking_and_admin_bypass(tmp_path: Path):
 
         blocked = worker_c.get(
             "/api/auth/verify",
-            headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/youtube/uploads"},
+            headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/reels/r1/resume"},
         )
         assert blocked.status_code == 429
         assert "лимит" in blocked.json()["detail"].lower()
