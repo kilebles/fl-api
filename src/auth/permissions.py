@@ -232,7 +232,8 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         )
 
     if path == "/api/youtube" or path.startswith("/api/youtube/"):
-        return _classify_mutation(
+        # выкладка — на каналы команды через профили Octo (с адресами прокси): только админам
+        policy = _classify_mutation(
             m,
             path,
             tab="videos",
@@ -242,6 +243,8 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
             launch_label="Выкладка YouTube",
             mutation_label="Настройка YouTube",
         )
+        return RoutePolicy(admin_only=True, required_any=policy.required_any, tab=policy.tab, kind=policy.kind,
+                           action=policy.action)
 
     if path == "/api/scenario/analytics" or path.startswith("/api/scenario/analytics/"):
         return _classify_mutation(
@@ -334,11 +337,13 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         or path == "/api/montage/infographics"
         or path.startswith("/api/montage/infographics/")
     ):
+        # «Инфографика» fl-montage живёт на странице «Монтаж» — её открывает и «Монтаж»; «Графика» fl-api — только своя
+        montage = path == "/api/montage/infographics" or path.startswith("/api/montage/infographics/")
         return _classify_mutation(
             m,
             path,
             tab="graphics",
-            required_any=("graphics",),
+            required_any=("graphics", "edit") if montage else ("graphics",),
             launch=("/retry", "/run", "/start", "/render"),
             exact_launch_paths=("/api/infographics/runs", "/api/montage/infographics"),
             launch_label="Инфографика",
