@@ -44,12 +44,18 @@ def _core_phrase(subject: str) -> str:
     return _TRAILING_CLAUSE.split(subject, maxsplit=1)[0].strip()
 
 
+_DISAMBIGUATION = re.compile(r"\s*\([^()]*\)\s*$")
+
+
 def _search_subject(query: str) -> str:
     # Queries arrive as "<subject>, <era/role qualifier>" — full-text search
     # ranks far worse against the whole qualified string than against just
-    # the subject.
+    # the subject. The reels brain may send an exact Wikipedia article title
+    # ("Grafton (ship)", "Thomas Musgrave (sailor)"): Wikidata resolves the
+    # whole title, free-text search and the relevance check take the name
+    # without the disambiguator.
     subject = query.split(",", 1)[0].strip()
-    return _core_phrase(subject)
+    return _core_phrase(_DISAMBIGUATION.sub("", subject) or subject)
 
 
 def _stem(word: str) -> str:

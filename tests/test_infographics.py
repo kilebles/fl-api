@@ -168,3 +168,14 @@ def test_given_subjects_from_the_reels_brain(tmp_path: Path, monkeypatch):
         assert detail["state"] == "done", detail
         assert [c["id"] for c in detail["cards"]] == ["3.2", "5.1"]
         assert detail["cards"][0]["video_url"].endswith(f"/infographics/{run['id']}/videos/3.2.mp4")
+
+
+def test_exact_wikipedia_titles_search_commons_by_the_name():
+    """Мозг «Роликов» шлёт точное название статьи (28.11): Wikidata берёт его целиком, свободный поиск Commons и
+    проверка релевантности — имя без уточнения в скобках."""
+    from src.infographics.services.wikimedia import _search_subject
+
+    assert _search_subject("Grafton (ship)") == "Grafton"
+    assert _search_subject("Thomas Musgrave (sailor), captain of the Grafton") == "Thomas Musgrave"
+    assert _search_subject("Battle of Hastings, 1066 Norman conquest") == "Battle of Hastings"
+    assert _search_subject("(film)") == "(film)"  # одно уточнение — оставить как есть
