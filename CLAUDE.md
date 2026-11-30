@@ -133,7 +133,10 @@ Keys: `GOOGLE_API_KEY`, `OPENAI_API_KEY` (the hdoc-prompts Google key is invalid
 
 ## Infographics (`/api/infographics`)
 
-Scenario .docx + categories → `POST /runs` → one run at a time, two subprocess stages with `PROGRESS` lines in
+Scenario .docx + categories → `POST /runs` → up to `INFOGRAPHICS_PARALLEL_RUNS` (2) runs at once — the search one run at
+a time (Wikimedia throttles per process), renders side by side with Remotion's tabs split between them (render ~3 min
+per card is most of a run: 28.11 23 cards — search 20 min, render 81 min), so one run renders while the next searches;
+failed clips get one more try in a fresh browser (`RETRY`) — two subprocess stages with `PROGRESS` lines in
 `work/infographics/{id}/log.txt`: `python -m src.infographics.main` (searching: Gemini detects subjects, Wikidata years,
 Wikimedia images picked by Gemini; slow — Wikimedia 429s are waited out) then `node renderer/render.mjs plan.json`
 (rendering, ~1 min per 10 s card). `subjects` (JSON form field) instead of a file — an order of the reels brain

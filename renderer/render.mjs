@@ -7,6 +7,8 @@
 // imagesDir over a local HTTP server, so jobs never share files in public/.
 // Prints "PROGRESS render <done>/<total>" after every clip; a failed clip is reported
 // ("FAILED <output> <reason>") and the batch goes on. Existing outputs are skipped.
+// Failed clips get one more try at the end in a fresh browser ("RETRY <output>"): on a busy machine a tab
+// that never answered or a killed compositor is not the clip's fault (28.11: 2 of 23 cards, 3 runs of 4).
 
 import { createReadStream, existsSync, readFileSync, renameSync } from "node:fs";
 import { createServer } from "node:http";
@@ -40,37 +42,59 @@ let done = plan.items.length - todo.length;
 console.log(`PROGRESS render ${done}/${plan.items.length}`);
 
 let browser;
+let serveUrl;
+
+async function renderOne(item) {
+  const inputProps = { ...item.props, image: imageBase + encodeURIComponent(item.image) };
+  const partial = item.output.replace(/\.mp4$/, ".part.mp4");
+  const composition = await selectComposition({ serveUrl, id: COMPOSITION, inputProps, puppeteerInstance: browser });
+  await renderMedia({
+    composition,
+    serveUrl,
+    codec: "h264",
+    imageFormat: "jpeg",
+    inputProps,
+    outputLocation: partial,
+    puppeteerInstance: browser,
+    concurrency: plan.concurrency ?? null,
+    overwrite: true,
+  });
+  renameSync(partial, item.output);
+}
+
+const reason = (error) => String(error?.message ?? error).split("\n")[0];
+
 try {
   if (todo.length) {
-    const serveUrl = await bundle({
+    serveUrl = await bundle({
       entryPoint: path.join(ROOT, "src/index.ts"),
       publicDir: path.join(ROOT, "public"),
       rspack: true,
       bundlerOverride: enableTailwind,
     });
     browser = await openBrowser("chrome");
+    const failed = [];
     for (const item of todo) {
-      const inputProps = { ...item.props, image: imageBase + encodeURIComponent(item.image) };
-      const partial = item.output.replace(/\.mp4$/, ".part.mp4");
       try {
-        const composition = await selectComposition({ serveUrl, id: COMPOSITION, inputProps, puppeteerInstance: browser });
-        await renderMedia({
-          composition,
-          serveUrl,
-          codec: "h264",
-          imageFormat: "jpeg",
-          inputProps,
-          outputLocation: partial,
-          puppeteerInstance: browser,
-          concurrency: plan.concurrency ?? null,
-          overwrite: true,
-        });
-        renameSync(partial, item.output);
+        await renderOne(item);
       } catch (error) {
-        console.log(`FAILED ${item.output} ${String(error?.message ?? error).split("\n")[0]}`);
+        console.log(`FAILED ${item.output} ${reason(error)}`);
+        failed.push(item);
       }
       done += 1;
       console.log(`PROGRESS render ${done}/${plan.items.length}`);
+    }
+    if (failed.length) {
+      await browser.close({ silent: true }).catch(() => {});
+      browser = await openBrowser("chrome");
+      for (const item of failed) {
+        console.log(`RETRY ${item.output}`);
+        try {
+          await renderOne(item);
+        } catch (error) {
+          console.log(`FAILED ${item.output} ${reason(error)}`);
+        }
+      }
     }
   }
 } finally {
