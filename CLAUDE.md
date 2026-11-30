@@ -70,6 +70,11 @@ POST /api/jobs (JobRequest) → jobs table (queued) → JobQueue worker:
   replacements go a week earlier — first.
 
 - `ACCOUNTS_ENABLED` limits jobs to some accounts (default: every account with a dolphin_id).
+- `VIDEO_FIRST_ACCOUNTS` (on the server: account_1,account_2 — Ultra) leave the images to the other accounts (Pro/Plus 5,
+  6, 7 and the free ones): such an account takes an image only when no other working account can make images, or when it
+  waited for ready videos `IMAGE_HELP_WAIT` (60) s in total over the last 5 × that and the image queue is longer than the
+  number of image accounts (they fall behind); a video always comes first. Not in pooled mode (`MAX_ACTIVE_BROWSERS` <
+  accounts). 29.11 Ultra 1 and 2 made 717 and 592 images — whenever no video was ready.
 - **Strategy.PARALLEL**: one `AccountSession` per account (single-account `DolphinAntyManager`); rotation restarts the same profile, an account on cooldown just stops working.
 - **Strategy.SEQUENTIAL**: one session over a manager with all accounts; rotation moves to the next account. f2v always runs this way.
 - Jobs run one at a time — they all drive the same Dolphin profiles.

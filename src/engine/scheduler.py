@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from loguru import logger
 
@@ -91,6 +92,8 @@ class BatchOptions:
     reference_images: list[Path] = field(default_factory=list)
     max_retries: int = 5
     max_active_browsers: int = 0
+    video_first: frozenset[str] = frozenset()
+    image_help_wait: float = 60.0
 
     def __post_init__(self) -> None:
         merged: list[Path] = []
@@ -200,6 +203,12 @@ class BatchScheduler:
 
     With one multi-account session this is the sequential strategy: the single worker
     rotates accounts instead of handing work to other workers.
+
+    Accounts in `video_first` (Ultra) leave the images to the others: such an account takes an
+    image (when it has no ready video) only if no other working account can make images, or if it
+    has waited for ready videos `image_help_wait` seconds in total over the last five such periods
+    and the image queue is longer than the image accounts' number — the image accounts fall behind.
+    Not in pooled mode (an idle account there would hold a browser slot).
     """
 
     def __init__(self, sessions: list[AccountSession], options: BatchOptions, on_change: ChangeCallback | None = None) -> None:
@@ -211,6 +220,9 @@ class BatchScheduler:
         self._errors = _ErrorRateTracker()
         self._cooldown_until = 0.0
         self.start_errors: dict[str, str] = {}  # worker → why its browser session did not start
+        self._alive: set[int] = set()  # id() of sessions whose worker still runs
+        self._idle_since: dict[int, float] = {}  # video-first session → since when it waits for a ready video
+        self._idle: dict[int, collections.deque[tuple[float, float]]] = {}  # its past waits (start, end)
 
     async def run(self, items: list[WorkItem]) -> BatchStats:
         """Process the items; returns when every item settled, the workers gave up, or the watchdog fired."""
@@ -233,9 +245,10 @@ class BatchScheduler:
             else 0
         )
         slot_sem = asyncio.Semaphore(effective_browsers) if effective_browsers > 0 else None
+        self._alive = {id(session) for session in self._sessions}
         workers = [
             asyncio.create_task(
-                self._worker(_Worker(session), state, slot_sem, effective_browsers),
+                self._tracked(session, self._worker(_Worker(session), state, slot_sem, effective_browsers)),
                 name=f"worker_{session.name}",
             )
             for session in self._sessions
@@ -266,6 +279,43 @@ class BatchScheduler:
         return s
 
     # ── worker ────────────────────────────────────────────────────────────
+
+    async def _tracked(self, session: AccountSession, work: Any) -> None:
+        try:
+            await work
+        finally:
+            self._alive.discard(id(session))
+
+    def _video_first(self, session: AccountSession, pooled: bool) -> bool:
+        return not pooled and len(self._sessions) > 1 and session.name in self._options.video_first
+
+    def _waited(self, session: AccountSession, now: float) -> float:
+        """Seconds the session waited for ready videos within the last 5 × image_help_wait."""
+        start = now - 5 * self._options.image_help_wait
+        total = sum(max(0.0, b - max(a, start)) for a, b in self._idle.get(id(session), ()))
+        since = self._idle_since.get(id(session))
+        return total + (now - max(since, start) if since is not None else 0.0)
+
+    def _busy(self, session: AccountSession) -> None:
+        now = asyncio.get_running_loop().time()
+        since = self._idle_since.pop(id(session), None)
+        if since is None:
+            return
+        waits = self._idle.setdefault(id(session), collections.deque())
+        waits.append((since, now))
+        while waits and waits[0][1] < now - 5 * self._options.image_help_wait:
+            waits.popleft()
+
+    def _may_help_images(self, session: AccountSession, state: _BatchState) -> bool:
+        """A video-first account may take an image: nobody else can, or the image accounts fall behind."""
+        helpers = [
+            s for s in self._sessions
+            if s is not session and id(s) in self._alive and s.name not in self._options.video_first and s.can_make_images()
+        ]
+        if not helpers:
+            return True
+        now = asyncio.get_running_loop().time()
+        return self._waited(session, now) >= self._options.image_help_wait and state.image_queue.qsize() > len(helpers)
 
     @staticmethod
     @asynccontextmanager
@@ -385,17 +435,23 @@ class BatchScheduler:
         Returns None when the batch is settled, the drain timeout passed, or the account
         can do neither kind of job (or yields its pooled browser slot to another account).
         """
+        video_first = self._video_first(session, pooled)
         while True:
             videos_ok = session.can_make_videos()
             images_ok = session.can_make_images()
             if videos_ok:
                 try:
-                    return "video", state.video_queue.get_nowait()
+                    item = state.video_queue.get_nowait()
+                    self._busy(session)
+                    return "video", item
                 except asyncio.QueueEmpty:
-                    pass
-            if images_ok:
+                    if video_first:
+                        self._idle_since.setdefault(id(session), asyncio.get_running_loop().time())
+            if images_ok and (not video_first or not videos_ok or self._may_help_images(session, state)):
                 try:
-                    return "image", state.image_queue.get_nowait()
+                    item = state.image_queue.get_nowait()
+                    self._busy(session)
+                    return "image", item
                 except asyncio.QueueEmpty:
                     pass
             if not state.pending or asyncio.get_running_loop().time() > state.deadline:
@@ -407,7 +463,9 @@ class BatchScheduler:
                 return None
             queue, kind = (state.video_queue, "video") if videos_ok else (state.image_queue, "image")
             try:
-                return kind, await asyncio.wait_for(queue.get(), timeout=PICK_POLL_INTERVAL)
+                item = await asyncio.wait_for(queue.get(), timeout=PICK_POLL_INTERVAL)
+                self._busy(session)
+                return kind, item
             except asyncio.TimeoutError:
                 if pooled and not state.pending:
                     return None

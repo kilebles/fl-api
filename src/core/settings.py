@@ -88,7 +88,7 @@ class Settings(BaseSettings):
         default=[], description="Tabs a newly registered non-admin user gets (e.g. videos,edit for clients); empty — all tabs")
     cors_origins: Annotated[list[str], NoDecode] = Field(default=["http://localhost:3000", "http://127.0.0.1:3000"], description="Origins of the web frontend")
 
-    @field_validator("accounts_enabled", "admin_emails", "cors_origins", "image_model_names", "default_user_tabs", mode="before")
+    @field_validator("accounts_enabled", "video_first_accounts", "admin_emails", "cors_origins", "image_model_names", "default_user_tabs", mode="before")
     @classmethod
     def _parse_str_list(cls, value: Any) -> list[str]:
         if value is None:
@@ -180,6 +180,11 @@ class Settings(BaseSettings):
         ge=0,
         description="Max browser profiles open simultaneously in parallel mode (0 = unlimited)",
     )
+    video_first_accounts: Annotated[list[str], NoDecode] = Field(
+        default=[],
+        description='Accounts that leave images to the others (Ultra), e.g. "account_1,account_2": an image only when no other account can make one or the image accounts fall behind',
+    )
+    image_help_wait: float = Field(default=60.0, ge=0, description="Seconds a video-first account waits for a ready image before it helps with images")
 
 
 @lru_cache
