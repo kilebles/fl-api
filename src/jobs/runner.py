@@ -177,6 +177,8 @@ class JobRunner:
                             reference_image=spec.avatar,
                             reference_images=spec.avatars,
                             max_active_browsers=self._settings.max_active_browsers,
+                            video_first=frozenset(self._settings.video_first_accounts),
+                            image_help_wait=self._settings.image_help_wait,
                         )
                         scheduler = BatchScheduler(sessions, options, on_change=on_change)
                         await scheduler.run(output.work_items(missing))
