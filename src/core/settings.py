@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     infographics_model: str = Field(default="gemini-2.5-flash", description="Gemini model of the infographics pipeline")
     renderer_dir: Path = Field(default=Path("renderer"), description="Remotion project that renders infographic cards")
     render_concurrency: int | None = Field(default=None, description="Chrome tabs per render (None = Remotion default; 1 on a small server)")
+    infographics_parallel_runs: int = Field(default=2, description="Infographic runs at once (search one at a time, renders share the tabs)")
 
     # Web API & Auth
     api_token: str = Field(default="", description="Bearer token for internal/service API access; empty disables token auth")

@@ -2,11 +2,14 @@
 
 Both stages run as subprocesses — the subject search is blocking code with long
 throttles, the render is Node + Chrome — and report progress with PROGRESS lines in
-the run's log. Runs go one at a time (rendering takes every CPU core).
+the run's log. Up to `infographics_parallel_runs` runs go at once: the search stage one run at a time
+(Wikimedia throttles per process — two searches would double the request rate), renders side by side with the
+Chrome tabs split between them (rendering is CPU-bound) — one run's render overlaps the next one's search.
 """
 
 import asyncio
 import json
+import os
 import re
 import shutil
 import sys
@@ -113,9 +116,12 @@ class InfographicsService:
         self._work_dir = (settings.work_dir / "infographics").resolve()
         self._renderer_dir = settings.renderer_dir.resolve()
         self._concurrency = settings.render_concurrency
+        self._parallel = max(1, settings.infographics_parallel_runs)
         self._wake = asyncio.Event()
         self._worker: asyncio.Task | None = None
-        self._current: tuple[str, asyncio.Task] | None = None
+        self._running: dict[str, asyncio.Task] = {}
+        self._search_lock = asyncio.Lock()
+        self._rendering = 0
         self._stopping = False
 
     async def start(self) -> None:
@@ -138,9 +144,9 @@ class InfographicsService:
     async def stop(self) -> None:
         self._stopping = True
         tasks: list[asyncio.Task] = []
-        if self._current is not None:
-            self._current[1].cancel()
-            tasks.append(self._current[1])
+        for task in list(self._running.values()):
+            task.cancel()
+            tasks.append(task)
         if self._worker is not None:
             self._worker.cancel()
             tasks.append(self._worker)
@@ -222,8 +228,8 @@ class InfographicsService:
 
     async def delete(self, run_id: str, user_id: str | None = None) -> None:
         await self.run(run_id, user_id=user_id)
-        if self._current and self._current[0] == run_id:
-            task = self._current[1]
+        task = self._running.get(run_id)
+        if task is not None:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         await self._objects.delete_prefix(f"infographics/{run_id}/")
@@ -238,31 +244,35 @@ class InfographicsService:
             await session.commit()
 
     async def _next(self) -> str | None:
+        query = (
+            select(InfographicRunRecord.id)
+            .where(InfographicRunRecord.state == InfographicState.QUEUED.value)
+            .order_by(InfographicRunRecord.created_at)
+            .limit(1)
+        )
+        if self._running:  # a resumed run keeps «queued» until its render starts
+            query = query.where(InfographicRunRecord.id.not_in(list(self._running)))
         async with self._session() as session:
-            return await session.scalar(
-                select(InfographicRunRecord.id)
-                .where(InfographicRunRecord.state == InfographicState.QUEUED.value)
-                .order_by(InfographicRunRecord.created_at)
-                .limit(1)
-            )
+            return await session.scalar(query)
 
     async def _run_forever(self) -> None:
         while True:
-            run_id = await self._next()
-            if run_id is None:
-                self._wake.clear()
-                await self._wake.wait()
-                continue
-            task = asyncio.create_task(self._execute(run_id), name=f"infographic_{run_id}")
-            self._current = (run_id, task)
-            try:
-                await task
-            except asyncio.CancelledError:
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    raise
-            finally:
-                self._current = None
+            self._wake.clear()
+            while len(self._running) < self._parallel:
+                run_id = await self._next()
+                if run_id is None:
+                    break
+                task = asyncio.create_task(self._execute(run_id), name=f"infographic_{run_id}")
+                self._running[run_id] = task
+                task.add_done_callback(lambda t, rid=run_id: self._finished(rid, t))
+            await self._wake.wait()
+
+    def _finished(self, run_id: str, task: asyncio.Task) -> None:
+        if self._running.get(run_id) is task:
+            del self._running[run_id]
+        if not task.cancelled() and task.exception() is not None:
+            logger.error(f"[infographics] run {run_id} crashed: {task.exception()!r}")
+        self._wake.set()
 
     async def _execute(self, run_id: str) -> None:
         record = await self.run(run_id)
@@ -279,14 +289,15 @@ class InfographicsService:
                 await self._objects.download(record.scenario_key, docx)
 
             if not scenario_json.exists():
-                await self._set(run_id, state=InfographicState.SEARCHING.value, done=0, total=0, found=0)
-                if given:
-                    args = [sys.executable, "-m", "src.infographics.main", "--subjects", str(docx), "--output-dir", str(scenario_dir)]
-                else:
-                    args = [sys.executable, "-m", "src.infographics.main", str(docx), "--output-dir", str(scenario_dir), "--categories", ",".join(record.categories)]
-                if record.one_per_person and not given:
-                    args.append("--one-per-person")
-                await self._stage(run_id, "search", args, PROJECT_ROOT, log_path)
+                async with self._search_lock:  # the run stays «queued» while another one searches
+                    await self._set(run_id, state=InfographicState.SEARCHING.value, done=0, total=0, found=0)
+                    if given:
+                        args = [sys.executable, "-m", "src.infographics.main", "--subjects", str(docx), "--output-dir", str(scenario_dir)]
+                    else:
+                        args = [sys.executable, "-m", "src.infographics.main", str(docx), "--output-dir", str(scenario_dir), "--categories", ",".join(record.categories)]
+                    if record.one_per_person and not given:
+                        args.append("--one-per-person")
+                    await self._stage(run_id, "search", args, PROJECT_ROOT, log_path)
 
             raw_subjects = json.loads(scenario_json.read_text(encoding="utf-8"))
             entries = _entries(scenario_json)
@@ -305,7 +316,7 @@ class InfographicsService:
 
             plan = {
                 "imagesDir": str(scenario_dir),
-                "concurrency": self._concurrency,
+                "concurrency": self._render_concurrency(),
                 "items": [
                     {"image": e["image_file"], "props": {"name": e["name"], "years": e["years"]}, "output": str(videos_dir / f"{e['id']}.mp4")}
                     for e in entries
@@ -315,7 +326,11 @@ class InfographicsService:
             plan_path = work / "plan.json"
             plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
             if plan["items"]:
-                await self._stage(run_id, "render", ["node", str(self._renderer_dir / "render.mjs"), str(plan_path)], self._renderer_dir, log_path, entries, videos_dir)
+                self._rendering += 1
+                try:
+                    await self._stage(run_id, "render", ["node", str(self._renderer_dir / "render.mjs"), str(plan_path)], self._renderer_dir, log_path, entries, videos_dir)
+                finally:
+                    self._rendering -= 1
             await self._upload_videos(run_id, entries, videos_dir)
 
             missing = sum(1 for e in entries if e["video_key"] is None)
@@ -334,6 +349,13 @@ class InfographicsService:
                 return
             logger.error(f"[infographics] run {run_id} failed: {type(e).__name__}: {e}")
             await self._set(run_id, state=InfographicState.FAILED.value, error=f"{e}", finished_at=utcnow())
+
+    def _render_concurrency(self) -> int | None:
+        """Chrome tabs of a render about to start: RENDER_CONCURRENCY, else Remotion's default (half the CPU threads)
+        shared with the renders already going — two renders don't take twice the machine."""
+        if self._concurrency is not None or self._parallel == 1:
+            return self._concurrency
+        return max(1, round((os.cpu_count() or 2) / 2 / (self._rendering + 1)))
 
     async def _stage(
         self,

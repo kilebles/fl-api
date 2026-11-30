@@ -179,3 +179,59 @@ def test_exact_wikipedia_titles_search_commons_by_the_name():
     assert _search_subject("Thomas Musgrave (sailor), captain of the Grafton") == "Thomas Musgrave"
     assert _search_subject("Battle of Hastings, 1066 Norman conquest") == "Battle of Hastings"
     assert _search_subject("(film)") == "(film)"  # одно уточнение — оставить как есть
+
+
+async def test_two_runs_at_once_search_one_at_a_time(tmp_path: Path, monkeypatch):
+    """«Графика» for a batch of reels: two runs go side by side — one renders while the next one searches; the search
+    stays one at a time (Wikimedia throttles per process), the renders split Remotion's tabs."""
+    import asyncio
+
+    from src.core.db import Database
+    from src.storage.objects import LocalObjectStore
+
+    settings = Settings(
+        _env_file=None,
+        auth_required=False,
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'db.sqlite'}",
+        work_dir=tmp_path / "work",
+        storage_dir=tmp_path / "storage",
+        accounts_dir=tmp_path / "accounts",
+    )
+    assert settings.infographics_parallel_runs == 2
+    db = Database(settings.database_url)
+    await db.init()
+    store = LocalObjectStore(settings)
+    await store.ensure_bucket()
+    svc = service_module.InfographicsService(db, store, settings)
+    monkeypatch.setattr(service_module.os, "cpu_count", lambda: 16)
+
+    now = {"search": 0, "render": 0, "runs": set()}
+    peak = {"search": 0, "render": 0, "runs": 0}
+    tabs: list[int | None] = []
+
+    async def slow_stage(self, run_id, stage, args, cwd, log_path, entries=None, videos_dir=None):
+        now[stage] += 1
+        now["runs"].add(run_id)
+        peak[stage] = max(peak[stage], now[stage])
+        peak["runs"] = max(peak["runs"], len(now["runs"]))
+        if stage == "render":
+            tabs.append(json.loads(Path(args[-1]).read_text())["concurrency"])
+        await asyncio.sleep(0.4 if stage == "render" else 0.1)  # the render is the long part, as on the server
+        await fake_stage(self, run_id, stage, args, cwd, log_path, entries, videos_dir)
+        now[stage] -= 1
+        if stage == "render":
+            now["runs"].discard(run_id)
+
+    monkeypatch.setattr(service_module.InfographicsService, "_stage", slow_stage)
+    runs = [await svc.create(f"reel{i}.docx", _docx(), ["people"], False) for i in range(3)]
+    await svc.start()
+    for _ in range(300):
+        states = [(await svc.run(r.id)).state for r in runs]
+        if all(s == "done" for s in states):
+            break
+        await asyncio.sleep(0.02)
+    await svc.stop()
+    await db.close()
+    assert states == ["done"] * 3
+    assert peak == {"search": 1, "render": 2, "runs": 2}  # never two searches, never a third run
+    assert tabs[0] == 8 and 4 in tabs  # alone — half the threads; beside another render — half of that
