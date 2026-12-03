@@ -53,7 +53,7 @@ async def build_system_overview(client: FlPlatformClient, caller_headers=None) -
     reels_task = client.probe_optional("/api/reels/health", caller_headers=caller_headers)
     montage_task = client.probe_optional("/api/montage/health", caller_headers=caller_headers)
     youtube_task = client.probe_optional("/api/youtube/health", caller_headers=caller_headers)
-    limits_task = client.probe_optional("/api/limits/status", caller_headers=caller_headers)
+    limits_task = client.probe_optional("/api/limits/status", caller_headers=caller_headers, timeout=8.0)
     scenario_task = client.probe_optional("/api/scenario/health", caller_headers=caller_headers)
     prompts_task = client.probe_optional("/api/prompts/health", caller_headers=caller_headers)
     voice_task = client.probe_optional("/api/voice/queue", caller_headers=caller_headers)
