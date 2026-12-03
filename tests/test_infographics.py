@@ -235,3 +235,61 @@ async def test_two_runs_at_once_search_one_at_a_time(tmp_path: Path, monkeypatch
     assert states == ["done"] * 3
     assert peak == {"search": 1, "render": 2, "runs": 2}  # never two searches, never a third run
     assert tabs[0] == 8 and 4 in tabs  # alone — half the threads; beside another render — half of that
+
+
+async def test_a_first_video_run_does_not_wait_for_a_batch_of_reels(tmp_path: Path, monkeypatch):
+    """fl-reel's order for a new user's first video (priority) comes while two reels' runs take both places: it starts
+    at once beyond them, searches beside a running search and is done long before them; the third reel's run waits."""
+    import asyncio
+
+    from src.core.db import Database
+    from src.storage.objects import LocalObjectStore
+
+    settings = Settings(
+        _env_file=None,
+        auth_required=False,
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'db.sqlite'}",
+        work_dir=tmp_path / "work",
+        storage_dir=tmp_path / "storage",
+        accounts_dir=tmp_path / "accounts",
+    )
+    db = Database(settings.database_url)
+    await db.init()
+    store = LocalObjectStore(settings)
+    await store.ensure_bucket()
+    svc = service_module.InfographicsService(db, store, settings)
+    searching: set[str] = set()
+    beside: dict[str, bool] = {}
+    quick: set[str] = set()
+
+    async def stage(self, run_id, stage, args, cwd, log_path, entries=None, videos_dir=None):
+        if stage == "search":
+            beside[run_id] = bool(searching)
+            searching.add(run_id)
+            await asyncio.sleep(0.05 if run_id in quick else 1.0)
+            searching.discard(run_id)
+        else:
+            await asyncio.sleep(0.05 if run_id in quick else 2.0)
+        await fake_stage(self, run_id, stage, args, cwd, log_path, entries, videos_dir)
+
+    monkeypatch.setattr(service_module.InfographicsService, "_stage", stage)
+    team = [await svc.create(f"reel{i}.docx", _docx(), ["people"], False) for i in range(3)]
+    await svc.start()
+    for _ in range(100):  # both places taken: one searching, one waiting for the search
+        if len(svc._running) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert len(svc._running) == 2
+    first = await svc.create("first", _docx(), ["people"], False, priority=True)
+    quick.add(first.id)
+    for _ in range(200):
+        if (await svc.run(first.id)).state == "done":
+            break
+        await asyncio.sleep(0.02)
+    first_state = (await svc.run(first.id)).state
+    team_states = [(await svc.run(r.id)).state for r in team]
+    await svc.stop()
+    await db.close()
+    assert first_state == "done" and "done" not in team_states  # done before any reel's run
+    assert team_states[2] == "queued"  # the third reel still waits for a place
+    assert beside[first.id]  # searched while a reel's run was searching

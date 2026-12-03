@@ -130,11 +130,14 @@ async def create_run(
     project_id: Annotated[str | None, Form()] = None,
     subjects: Annotated[str | None, Form()] = None,
     title: Annotated[str | None, Form()] = None,
+    priority: Annotated[bool, Form()] = False,
 ) -> RunSummary:
     """Find the subjects of a scenario (.docx) and render a card for each; takes from minutes to hours.
 
     `subjects` instead of a file — an order of the reels brain: a JSON list of
-    {key, paragraph_number, paragraph, name, query, category}; no detection, one card per item named by its key."""
+    {key, paragraph_number, paragraph, name, query, category}; no detection, one card per item named by its key.
+    `priority` (subjects only) — the brain's order for a new user's first video: first in the queue, may start beyond
+    the parallel runs, doesn't wait for another run's search."""
     if project_id:
         await request.app.state.projects.get(project_id, user_id=caller.user_id)
     if subjects is not None:
@@ -142,6 +145,7 @@ async def create_run(
         record = await service.create(
             (title or "subjects")[:200], json.dumps(items, ensure_ascii=False).encode(),
             sorted({i["category"] for i in items}), False, project_id or None, user_id=caller.user_id, subjects=True,
+            priority=priority,
         )
         return RunSummary(**_summary(record))
     if file is None:
