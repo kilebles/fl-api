@@ -8,6 +8,7 @@ Chrome tabs split between them (rendering is CPU-bound) — one run's render ove
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -28,6 +29,7 @@ from sqlalchemy import (
     String,
     Text,
     delete,
+    func,
     or_,
     select,
     update,
@@ -73,6 +75,9 @@ class InfographicRunRecord(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # fl-reel: a new user's first video (the site's onboarding) — first in the queue, may start beyond the parallel
+    # runs and searches without waiting for another run's search (its order is a card or two)
+    priority: Mapped[bool | None] = mapped_column(Boolean, default=False)
 
 
 class NotFoundError(LookupError):
@@ -121,6 +126,7 @@ class InfographicsService:
         self._worker: asyncio.Task | None = None
         self._running: dict[str, asyncio.Task] = {}
         self._search_lock = asyncio.Lock()
+        self._extra: str | None = None  # a priority run started beyond the parallel runs
         self._rendering = 0
         self._stopping = False
 
@@ -194,8 +200,11 @@ class InfographicsService:
         project_id: str | None = None,
         user_id: str | None = None,
         subjects: bool = False,
+        priority: bool = False,
     ) -> InfographicRunRecord:
-        """subjects=True — content is a JSON list of given subjects (no detection), see main.py --subjects."""
+        """subjects=True — content is a JSON list of given subjects (no detection), see main.py --subjects.
+        priority=True — a new user's first video (fl-reel): first in the queue, one run beyond the parallel runs,
+        no waiting for another run's search."""
         run_id = uuid.uuid4().hex[:12]
         name = "subjects.json" if subjects else "scenario.docx"
         scenario_key = _key(run_id, name)
@@ -211,6 +220,7 @@ class InfographicsService:
             state=InfographicState.QUEUED.value,
             entries=[],
             created_at=utcnow(),
+            priority=priority,
         )
         async with self._session() as session:
             session.add(record)
@@ -243,13 +253,15 @@ class InfographicsService:
             await session.execute(update(InfographicRunRecord).where(InfographicRunRecord.id == run_id).values(**values))
             await session.commit()
 
-    async def _next(self) -> str | None:
+    async def _next(self, priority_only: bool = False) -> str | None:
         query = (
             select(InfographicRunRecord.id)
             .where(InfographicRunRecord.state == InfographicState.QUEUED.value)
-            .order_by(InfographicRunRecord.created_at)
+            .order_by(func.coalesce(InfographicRunRecord.priority, False).desc(), InfographicRunRecord.created_at)
             .limit(1)
         )
+        if priority_only:
+            query = query.where(InfographicRunRecord.priority.is_(True))
         if self._running:  # a resumed run keeps «queued» until its render starts
             query = query.where(InfographicRunRecord.id.not_in(list(self._running)))
         async with self._session() as session:
@@ -262,14 +274,23 @@ class InfographicsService:
                 run_id = await self._next()
                 if run_id is None:
                     break
-                task = asyncio.create_task(self._execute(run_id), name=f"infographic_{run_id}")
-                self._running[run_id] = task
-                task.add_done_callback(lambda t, rid=run_id: self._finished(rid, t))
+                self._launch(run_id)
+            # a first video's run doesn't wait for a long run of a batch of reels: one beyond the parallel runs
+            if len(self._running) >= self._parallel and not self._extra and (run_id := await self._next(True)):
+                self._extra = run_id
+                self._launch(run_id)
             await self._wake.wait()
+
+    def _launch(self, run_id: str) -> None:
+        task = asyncio.create_task(self._execute(run_id), name=f"infographic_{run_id}")
+        self._running[run_id] = task
+        task.add_done_callback(lambda t, rid=run_id: self._finished(rid, t))
 
     def _finished(self, run_id: str, task: asyncio.Task) -> None:
         if self._running.get(run_id) is task:
             del self._running[run_id]
+        if self._extra == run_id:
+            self._extra = None
         if not task.cancelled() and task.exception() is not None:
             logger.error(f"[infographics] run {run_id} crashed: {task.exception()!r}")
         self._wake.set()
@@ -289,7 +310,8 @@ class InfographicsService:
                 await self._objects.download(record.scenario_key, docx)
 
             if not scenario_json.exists():
-                async with self._search_lock:  # the run stays «queued» while another one searches
+                # the run stays «queued» while another one searches; a priority run (a card or two) doesn't wait
+                async with contextlib.nullcontext() if record.priority else self._search_lock:
                     await self._set(run_id, state=InfographicState.SEARCHING.value, done=0, total=0, found=0)
                     if given:
                         args = [sys.executable, "-m", "src.infographics.main", "--subjects", str(docx), "--output-dir", str(scenario_dir)]
