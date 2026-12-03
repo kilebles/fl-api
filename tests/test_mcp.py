@@ -631,8 +631,8 @@ async def test_mcp_studio_limits_admin_and_routing(tmp_path: Path, monkeypatch):
 
         if path == "/api/limits/status":
             return {
-                "updated_at": "2026-12-03T00:00:00Z",
-                "accounts": [{"name": "footage", "provider": "claude", "buckets": {"5h": {"left_pct": 82}}}],
+                "now": "2026-12-03T00:00:00Z",
+                "accounts": [{"id": "footage", "title": "footage", "engine": "claude", "ok": True, "buckets": [{"key": "five", "left": 82.0, "level": "ok"}]}],
             }, "application/json"
         if path == "/api/limits/alerts":
             return [{"rule": "low_quota", "text": "ok"}], "application/json"
@@ -700,7 +700,8 @@ async def test_mcp_studio_limits_admin_and_routing(tmp_path: Path, monkeypatch):
                         "reels", "montage", "youtube", "limits", "scenario", "prompts", "voice", "footage"
                     }
                     assert ov["upstream_services"]["reels"]["state"] == "online"
-                    assert ov["upstream_services"]["limits"]["detail"]["accounts"][0]["name"] == "footage"
+                    assert ov["upstream_services"]["limits"]["detail"]["accounts"][0]["id"] == "footage"
+                    assert ov["upstream_services"]["limits"]["detail"]["accounts"][0]["buckets"][0]["left"] == 82.0
 
                     # Non-admin 403 maps cleanly to "restricted"
                     restrict_admin_upstreams = True

@@ -26,20 +26,33 @@ def _compact_limits_detail(raw: Any) -> dict[str, Any]:
     for acc in raw.get("accounts") or []:
         if not isinstance(acc, dict):
             continue
-        buckets_summary = {}
-        for bname, bval in (acc.get("buckets") or {}).items():
-            if isinstance(bval, dict):
-                buckets_summary[bname] = {
-                    k: bval.get(k) for k in ("left_pct", "used_pct", "status", "reset_at", "eta") if bval.get(k) is not None
-                }
-        accounts_out.append({
-            "name": acc.get("name") or acc.get("id"),
-            "provider": acc.get("provider"),
-            "status": acc.get("status"),
+        raw_buckets = acc.get("buckets")
+        bucket_fields = ("key", "label", "left", "used", "left_pct", "used_pct", "level", "status", "resets_at", "reset_at", "eta")
+        if isinstance(raw_buckets, list):
+            buckets_summary: Any = [
+                {k: b.get(k) for k in bucket_fields if b.get(k) is not None}
+                for b in raw_buckets
+                if isinstance(b, dict)
+            ]
+        elif isinstance(raw_buckets, dict):
+            buckets_summary = {
+                bname: {k: bval.get(k) for k in bucket_fields if bval.get(k) is not None}
+                for bname, bval in raw_buckets.items()
+                if isinstance(bval, dict)
+            }
+        else:
+            buckets_summary = []
+        entry = {
+            "id": acc.get("id") or acc.get("name"),
+            "title": acc.get("title") or acc.get("name") or acc.get("id"),
+            "engine": acc.get("engine") or acc.get("provider"),
+            "ok": acc.get("ok"),
+            "stale": acc.get("stale"),
             "buckets": buckets_summary,
-        })
+        }
+        accounts_out.append({k: v for k, v in entry.items() if v is not None})
     return {
-        "updated_at": raw.get("updated_at") or raw.get("at"),
+        "now": raw.get("now") or raw.get("updated_at") or raw.get("at"),
         "alerts_active": len(raw.get("alerts") or []) if isinstance(raw.get("alerts"), list) else raw.get("alerts_active"),
         "accounts": accounts_out,
     }
