@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     prompts_api_url: str | None = Field(default=None, description="Direct base URL for fl-prompts (e.g. http://localhost:8040)")
     voice_api_url: str | None = Field(default=None, description="Direct base URL for fl-voice_translator (e.g. http://localhost:8010)")
     footage_api_url: str | None = Field(default=None, description="Direct base URL for fl-footage (e.g. http://localhost:8030)")
+    reels_api_url: str | None = Field(default=None, description="Direct base URL for fl-reel (e.g. http://localhost:8050)")
+    montage_api_url: str | None = Field(default=None, description="Direct base URL for fl-montage (e.g. http://localhost:8060)")
+    limits_api_url: str | None = Field(default=None, description="Direct base URL for fl-limits (e.g. http://localhost:8070)")
+    youtube_api_url: str | None = Field(default=None, description="Direct base URL for auto-youtube (e.g. http://localhost:8080)")
 
     # Antidetect browser backend ("dolphin" or "octo")
     browser_provider: Literal["dolphin", "octo"] = Field(

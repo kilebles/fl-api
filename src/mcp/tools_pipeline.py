@@ -884,7 +884,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
         turbo: bool = False,
         ctx: Context | None = None,
     ) -> dict[str, Any]:
-        """Upload a script (if `script_id` is not provided) and launch translation / Fish TTS voiceover / mixing in `fl-voice_translator`."""
+        """Upload a script (if `script_id` is not provided) and launch translation / Fish TTS voiceover / mixing in `fl-voice_translator` (supports language codes such as EN, DE/GER, ES/ESP, PT/POR, FR, etc.)."""
         headers = _ctx_headers(ctx)
         resolved_script_id = script_id
         if not resolved_script_id:
@@ -1003,13 +1003,16 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
     @mcp.tool(title="Control Footage Project", annotations=SAFE_MUTATE)
     async def control_footage_project(
         footage_project_id: str,
-        action: Literal["stop", "resume"],
+        action: Literal["stop", "resume", "delete"],
         ctx: Context | None = None,
     ) -> dict[str, Any]:
-        """Stop or resume a `fl-footage` project."""
+        """Stop, resume, or delete a `fl-footage` project."""
+        headers = _ctx_headers(ctx)
+        if action == "delete":
+            return await client.request("DELETE", f"/api/footage/projects/{footage_project_id}", caller_headers=headers)
         return await client.request(
             "POST",
             f"/api/footage/projects/{footage_project_id}/{action}",
             json_body={},
-            caller_headers=_ctx_headers(ctx),
+            caller_headers=headers,
         )

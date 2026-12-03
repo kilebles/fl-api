@@ -388,6 +388,28 @@ def register_job_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
         return await client.request("DELETE", f"/api/jobs/{job_id}", caller_headers=_ctx_headers(ctx))
 
     @mcp.tool(
+        title="Create Shareable Job Archive Link",
+        annotations=CREATE_ACTION,
+    )
+    async def create_job_share_link(
+        job_id: str,
+        kind: Literal["all", "video", "image"] | None = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Generate a 7-day signed download URL for a job's ZIP archive that works without signing in."""
+        res = await client.request(
+            "POST",
+            f"/api/jobs/{job_id}/zip/link",
+            params={"kind": kind} if kind else None,
+            caller_headers=_ctx_headers(ctx),
+        )
+        if isinstance(res, dict) and isinstance(res.get("url"), str) and res["url"].startswith("/"):
+            base = client.gateway_url or client.base_url
+            if base and "127.0.0.1" not in base:
+                return {**res, "full_url": f"{base}{res['url']}"}
+        return res
+
+    @mcp.tool(
         title="Sync Jobs From Object Store",
         annotations=SAFE_MUTATE,
     )

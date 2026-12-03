@@ -80,14 +80,25 @@ async def test_mcp_requires_auth_and_restarts_cleanly(tmp_path: Path):
                             assert {
                                 "get_system_overview",
                                 "get_accounts_status",
+                                "get_subscription_limits",
+                                "list_platform_users",
+                                "update_platform_user",
+                                "get_platform_usage",
                                 "diagnose_job",
                                 "submit_generation_job",
+                                "create_job_share_link",
                                 "handoff_prompts_to_job",
                                 "start_infographics_run",
                                 "analyze_avatar_reference",
                                 "order_avatar_references",
                                 "generate_avatar_angles",
                                 "cancel_avatar_angles",
+                                "get_reels_overview",
+                                "create_reel",
+                                "get_montage_options",
+                                "create_montage_edit",
+                                "get_youtube_overview",
+                                "schedule_youtube_upload",
                             } <= tool_names
 
                             resources = await session.list_resources()
@@ -95,14 +106,17 @@ async def test_mcp_requires_auth_and_restarts_cleanly(tmp_path: Path):
                                 str(r.uri) for r in resources.resources
                             }
                             templates = await session.list_resource_templates()
-                            assert "fl://jobs/{job_id}" in {
+                            assert {"fl://jobs/{job_id}", "fl://reels/{reel_id}"} <= {
                                 str(t.uri_template) for t in templates.resource_templates
                             }
 
                             prompts = await session.list_prompts()
-                            assert {"ops_health_check", "launch_video_pipeline", "troubleshoot_job"} <= {
-                                p.name for p in prompts.prompts
-                            }
+                            assert {
+                                "ops_health_check",
+                                "launch_video_pipeline",
+                                "publish_reel_to_youtube",
+                                "troubleshoot_job",
+                            } <= {p.name for p in prompts.prompts}
 
 
 async def test_mcp_monitoring_cooldowns_proxies_and_logs(tmp_path: Path):
@@ -505,3 +519,314 @@ async def test_personal_mcp_tokens_and_gateway_verify(tmp_path: Path):
                 json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
             )
             assert rejected.status_code == 401
+
+
+async def test_mcp_studio_limits_admin_and_routing(tmp_path: Path, monkeypatch):
+    from src.mcp.client import FlPlatformClient
+
+    calls: list[tuple[str, str, str, Any]] = []
+    restrict_admin_upstreams = False
+
+    async def fake_request_raw(
+        self,
+        method: str,
+        path: str,
+        *,
+        params=None,
+        json_body=None,
+        data=None,
+        files=None,
+        caller_headers=None,
+        timeout: float = 60.0,
+        parse_json: bool = True,
+    ):
+        service, target_base, use_asgi = self._resolve_target(path)
+        calls.append((service, method, path, {"params": params, "json": json_body, "data": data, "files": bool(files)}))
+        if use_asgi:
+            return await orig_request_raw(
+                self,
+                method,
+                path,
+                params=params,
+                json_body=json_body,
+                data=data,
+                files=files,
+                caller_headers=caller_headers,
+                timeout=timeout,
+                parse_json=parse_json,
+            )
+        from src.mcp.client import PlatformAPIError
+
+        if restrict_admin_upstreams and path in ("/api/limits/status", "/api/youtube/health"):
+            raise PlatformAPIError(403, "Admin only", service=service, path=path)
+
+        if path == "/api/reels/health":
+            return {"status": "ok", "running": 1}, "application/json"
+        if path == "/api/reels/queue":
+            return {"parallel": 2, "auto": True, "running": [], "queued": []}, "application/json"
+        if path == "/api/reels/options":
+            return {"categories": ["ai", "video"], "engines": ["claude"]}, "application/json"
+        if path == "/api/reels/voice-sources":
+            return [{"id": 12, "title": "Rome"}], "application/json"
+        if path == "/api/reels" and method == "GET":
+            return [{"id": "r1", "title": "Rome", "status": "done", "stage": "done", "format": "16:9"}], "application/json"
+        if path == "/api/reels" and method == "POST":
+            return {"id": "r2", "title": json.loads(data["data"])["title"], "status": "queued"}, "application/json"
+        if path == "/api/reels/r1":
+            return {"id": "r1", "title": "Rome", "status": "done"} if method != "DELETE" else {"ok": True}, "application/json"
+        if path == "/api/reels/r1/storyboard":
+            return {"shots": [{"n": 1}]}, "application/json"
+        if path == "/api/reels/r1/tracks":
+            return {"languages": ["EN"]} if method == "GET" else {"started": True}, "application/json"
+        if path == "/api/reels/r1/youtube":
+            return {"state": "done"} if method == "GET" else {"started": True}, "application/json"
+        if path == "/api/reels/r1/shares":
+            return {"ok": True, "shares": json_body["shares"]}, "application/json"
+        if path == "/api/reels/queue/limits":
+            return {"parallel": json_body["parallel"], "auto": json_body["auto"]}, "application/json"
+        if path == "/api/reels/epidemic/search":
+            return {"kind": params["kind"], "results": [{"id": "trk1"}]}, "application/json"
+
+        if path == "/api/montage/health":
+            return {"status": "ok", "worker_online": True, "renderer": True}, "application/json"
+        if path == "/api/montage/options":
+            return {"types": ["process"], "styles": ["classic"]}, "application/json"
+        if path == "/api/montage/queue":
+            return {"worker_online": True, "active": []}, "application/json"
+        if path == "/api/montage/infographics" and method == "GET":
+            return [{"id": "m1", "title": "Chart", "status": "done", "local_removed": "2026-12-02"}], "application/json"
+        if path == "/api/montage/infographics" and method == "POST":
+            return {"id": "m2", "status": "queued"}, "application/json"
+        if path == "/api/montage/infographics/m1":
+            return {"id": "m1", "status": "done"}, "application/json"
+        if path == "/api/montage/infographics/m1/rerender":
+            return {"id": "m1", "status": "queued"}, "application/json"
+        if path == "/api/montage/edits" and method == "GET":
+            return [{"id": "e1", "title": "Vlog", "status": "done"}], "application/json"
+        if path == "/api/montage/edits" and method == "POST":
+            return {"id": "e2", "status": "queued"}, "application/json"
+        if path == "/api/montage/edits/e1":
+            return {"id": "e1", "status": "done"}, "application/json"
+        if path == "/api/montage/edits/e1/resume":
+            return {"id": "e1", "status": "queued"}, "application/json"
+
+        if path == "/api/youtube/health":
+            return {"status": "ok", "worker_online": True, "octo_online": True}, "application/json"
+        if path == "/api/youtube/queue":
+            return {"parallel": 1, "running": 0, "queued": 0}, "application/json"
+        if path == "/api/youtube/queue/limits":
+            return {"parallel": json_body["parallel"], "running": 0, "queued": 0}, "application/json"
+        if path == "/api/youtube/channels" and method == "GET":
+            return [{"id": "ch1", "title": "History Main"}], "application/json"
+        if path == "/api/youtube/channels" and method == "POST":
+            return {"id": "ch2", "title": json_body["title"]}, "application/json"
+        if path == "/api/youtube/octo/profiles":
+            return [{"uuid": "u1", "title": "YT 1"}], "application/json"
+        if path == "/api/youtube/uploads" and method == "GET":
+            return [{"id": "up1", "reel_id": "r1", "status": "queued"}], "application/json"
+        if path == "/api/youtube/uploads" and method == "POST":
+            return {"id": "up2", "status": "queued"}, "application/json"
+        if path == "/api/youtube/uploads/up1/retry":
+            return {"id": "up1", "status": "queued"}, "application/json"
+
+        if path == "/api/limits/status":
+            return {
+                "updated_at": "2026-12-03T00:00:00Z",
+                "accounts": [{"name": "footage", "provider": "claude", "buckets": {"5h": {"left_pct": 82}}}],
+            }, "application/json"
+        if path == "/api/limits/alerts":
+            return [{"rule": "low_quota", "text": "ok"}], "application/json"
+        if path == "/api/limits/history":
+            return {"points": [{"ts": 1, "used_pct": 18}]}, "application/json"
+
+        return {"status": "ok"}, "application/json"
+
+    orig_request_raw = FlPlatformClient.request_raw
+    monkeypatch.setattr(FlPlatformClient, "request_raw", fake_request_raw)
+
+    settings = _make_settings(
+        tmp_path,
+        frontend_url="https://motionpr.example",
+        reels_api_url="http://127.0.0.1:8050",
+        montage_api_url="http://127.0.0.1:8060",
+        limits_api_url="http://127.0.0.1:8070",
+        youtube_api_url="http://127.0.0.1:8080",
+    )
+    app = create_app(settings)
+
+    # Verify gateway routing logic directly (including /api/admin -> local ASGI when mcp_gateway_url set)
+    gw_settings = _make_settings(
+        tmp_path,
+        mcp_gateway_url="https://motionpr.example",
+        reels_api_url="http://127.0.0.1:8050",
+        montage_api_url="http://127.0.0.1:8060",
+        limits_api_url="http://127.0.0.1:8070",
+        youtube_api_url="http://127.0.0.1:8080",
+    )
+    c = FlPlatformClient(gw_settings, asgi_app=app)
+    assert c._resolve_target("/api/reels/health") == ("fl-reel", "http://127.0.0.1:8050", False)
+    assert c._resolve_target("/api/montage/options") == ("fl-montage", "http://127.0.0.1:8060", False)
+    assert c._resolve_target("/api/limits/status") == ("fl-limits", "http://127.0.0.1:8070", False)
+    assert c._resolve_target("/api/youtube/channels") == ("fl-youtube", "http://127.0.0.1:8080", False)
+    assert c._resolve_target("/api/admin/users") == ("fl-api", "http://fl-internal.local", True)
+    assert c._resolve_target("/api/jobs") == ("fl-api", "https://motionpr.example", False)
+
+    # Create sample media file for create_montage_edit multipart upload
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"ftypmp42" * 4)
+
+    async with app.router.lifespan_context(app):
+        auth = app.state.auth
+        admin_user, _, admin_sess = await auth.login_or_register_google(
+            google_sub="sub-admin", email="admin@example.com", email_verified=True, name="Admin", picture=None
+        )
+        regular_user, _, _ = await auth.login_or_register_google(
+            google_sub="sub-user", email="user@example.com", email_verified=True, name="User", picture=None
+        )
+        assert admin_user.role == "admin" and regular_user.role == "user"
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost:8000",
+            headers={"Authorization": "Bearer test-mcp-secret"},
+        ) as http:
+            async with streamable_http_client("http://localhost:8000/api/mcp", http_client=http) as (rs, ws):
+                async with ClientSession(rs, ws) as session:
+                    await session.initialize()
+
+                    # System overview with all 8 upstreams
+                    ov = _call_result_json(await session.call_tool("get_system_overview", {}))
+                    assert set(ov["upstream_services"].keys()) == {
+                        "reels", "montage", "youtube", "limits", "scenario", "prompts", "voice", "footage"
+                    }
+                    assert ov["upstream_services"]["reels"]["state"] == "online"
+                    assert ov["upstream_services"]["limits"]["detail"]["accounts"][0]["name"] == "footage"
+
+                    # Non-admin 403 maps cleanly to "restricted"
+                    restrict_admin_upstreams = True
+                    ov_restricted = _call_result_json(await session.call_tool("get_system_overview", {}))
+                    assert ov_restricted["upstream_services"]["limits"]["state"] == "restricted"
+                    assert ov_restricted["upstream_services"]["youtube"]["state"] == "restricted"
+                    restrict_admin_upstreams = False
+
+                    # fl-limits & admin ACL tools
+                    lim = _call_result_json(await session.call_tool("get_subscription_limits", {}))
+                    assert lim["alerts"][0]["rule"] == "low_quota"
+                    hist = _call_result_json(
+                        await session.call_tool("get_subscription_limit_history", {"account": "footage", "bucket": "5h"})
+                    )
+                    assert hist["points"][0]["used_pct"] == 18
+
+                    users = _call_result_json(await session.call_tool("list_platform_users", {}))
+                    assert users["count"] == 2
+                    patched = _call_result_json(
+                        await session.call_tool(
+                            "update_platform_user",
+                            {"user_id": regular_user.id, "allowed_tabs": ["videos", "edit"], "tab_limits": {"videos": 3}},
+                        )
+                    )
+                    assert patched["allowed_tabs"] == ["videos", "edit"]
+                    assert patched["tab_limits"] == {"videos": 3}
+                    cleared = _call_result_json(
+                        await session.call_tool(
+                            "update_platform_user",
+                            {"user_id": regular_user.id, "clear_allowed_tabs": True},
+                        )
+                    )
+                    assert cleared["allowed_tabs"] is None
+                    usage = _call_result_json(await session.call_tool("get_platform_usage", {"days": 7}))
+                    assert usage["days"] == 7
+
+                    # Share link tool against real local /api/jobs
+                    created_job = _call_result_json(
+                        await session.call_tool(
+                            "submit_generation_job",
+                            {"mode": "t2v", "prompts": ["ancient galley on rough sea"]},
+                        )
+                    )
+                    share = _call_result_json(
+                        await session.call_tool("create_job_share_link", {"job_id": created_job["id"], "kind": "video"})
+                    )
+                    assert f"/api/jobs/{created_job['id']}/zip/shared" in share["url"]
+                    assert share["days"] == 7
+                    assert share["full_url"].startswith("https://motionpr.example/api/jobs/")
+
+                    # fl-reel tools + resource
+                    reels_ov = _call_result_json(await session.call_tool("get_reels_overview", {}))
+                    assert reels_ov["queue"]["auto"] is True
+                    reels_list = _call_result_json(await session.call_tool("list_reels", {}))
+                    assert reels_list["items"][0]["id"] == "r1"
+                    reel_det = _call_result_json(
+                        await session.call_tool(
+                            "get_reel_details",
+                            {"reel_id": "r1", "include_storyboard": True, "include_tracks": True, "include_youtube": True},
+                        )
+                    )
+                    assert reel_det["storyboard"]["shots"][0]["n"] == 1
+                    created_reel = _call_result_json(
+                        await session.call_tool("create_reel", {"title": "Carthage", "source": "voice", "voice_job": 12})
+                    )
+                    assert created_reel["id"] == "r2"
+                    _call_result_json(
+                        await session.call_tool("update_reel_shares", {"reel_id": "r1", "shares": {"ai": 50, "video": 50}})
+                    )
+                    _call_result_json(
+                        await session.call_tool("manage_reel_outputs", {"reel_id": "r1", "action": "build_tracks"})
+                    )
+                    _call_result_json(await session.call_tool("set_reels_queue_limits", {"parallel": 2, "auto": False}))
+                    ep = _call_result_json(await session.call_tool("search_epidemic_audio", {"query": "epic drums"}))
+                    assert ep["results"][0]["id"] == "trk1"
+                    reel_res = await session.read_resource("fl://reels/r1")
+                    assert json.loads(reel_res.contents[0].text)["id"] == "r1"
+
+                    # fl-montage tools
+                    m_opts = _call_result_json(await session.call_tool("get_montage_options", {}))
+                    assert m_opts["queue"]["worker_online"] is True
+                    m_info = _call_result_json(await session.call_tool("list_montage_infographics", {}))
+                    assert m_info["items"][0]["local_removed"] == "2026-12-02"
+                    _call_result_json(
+                        await session.call_tool("create_montage_infographic", {"title": "Steps", "text": "A -> B -> C"})
+                    )
+                    _call_result_json(
+                        await session.call_tool(
+                            "control_montage_infographic",
+                            {"job_id": "m1", "action": "rerender", "changes": {"palette": "crimson"}},
+                        )
+                    )
+                    assert _call_result_json(await session.call_tool("list_montage_edits", {}))["items"][0]["id"] == "e1"
+                    e_new = _call_result_json(
+                        await session.call_tool(
+                            "create_montage_edit",
+                            {"description": "Fast reel cut", "media_paths": [str(clip)], "format": "9:16"},
+                        )
+                    )
+                    assert e_new["id"] == "e2"
+                    _call_result_json(
+                        await session.call_tool("control_montage_edit", {"job_id": "e1", "action": "resume", "again": True})
+                    )
+
+                    # auto-youtube tools
+                    yt_ov = _call_result_json(await session.call_tool("get_youtube_overview", {}))
+                    assert yt_ov["channels"][0]["id"] == "ch1"
+                    assert _call_result_json(await session.call_tool("list_youtube_octo_profiles", {}))[0]["uuid"] == "u1"
+                    ch_new = _call_result_json(
+                        await session.call_tool(
+                            "manage_youtube_channel",
+                            {"action": "create", "title": "History ES", "octo_uuid": "u1"},
+                        )
+                    )
+                    assert ch_new["id"] == "ch2"
+                    assert _call_result_json(await session.call_tool("list_youtube_uploads", {}))["uploads"][0]["id"] == "up1"
+                    up_new = _call_result_json(
+                        await session.call_tool(
+                            "schedule_youtube_upload",
+                            {"reel_id": "r1", "channel_id": "ch1", "schedule_date": "2026-12-05"},
+                        )
+                    )
+                    assert up_new["id"] == "up2"
+                    _call_result_json(
+                        await session.call_tool("control_youtube_upload", {"upload_id": "up1", "action": "retry"})
+                    )
+                    lim_res = _call_result_json(await session.call_tool("set_youtube_queue_limits", {"parallel": 2}))
+                    assert lim_res["parallel"] == 2
+

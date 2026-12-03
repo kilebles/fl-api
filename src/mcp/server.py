@@ -21,32 +21,33 @@ from src.mcp.client import FlPlatformClient, extract_caller_headers
 from src.mcp.tools_jobs import build_modes_catalog, register_job_tools
 from src.mcp.tools_monitor import register_monitor_tools
 from src.mcp.tools_pipeline import register_pipeline_tools
+from src.mcp.tools_studio import register_studio_tools
 
 SERVER_INSTRUCTIONS = """
 Control plane for the Motion Pr / Google Flow video production platform.
 
 Architecture & Workflow Stages:
-1. Monitoring & Accounts:
-   - Call `get_system_overview` first to inspect JobQueue, browser accounts, infographics, and upstream services.
-   - Use `get_accounts_status`, `diagnose_job`, and `tail_server_logs` when troubleshooting waiting/stopped/failed jobs.
-   - Jobs run one at a time in `JobQueue` because they share Dolphin Anty / Octo Browser profiles (pooled via `MAX_ACTIVE_BROWSERS`).
+1. Monitoring, Quotas & Users:
+   - Call `get_system_overview` first to inspect JobQueue, browser accounts, infographics, `fl-reel`, `fl-montage`, `auto-youtube`, `fl-limits`, and upstream services.
+   - Use `get_accounts_status`, `diagnose_job`, `tail_server_logs`, and `get_subscription_limits` (`agy` / Claude Code quotas) when troubleshooting.
+   - Admins can inspect/manage per-user tab ACLs, daily tab limits, and analytics via `list_platform_users`, `update_platform_user`, and `get_platform_usage`.
 
 2. Projects («Ролики») & 360° Avatars:
    - Projects hold a `title` and a `style` suffix automatically appended to prompts (`save_project`, `list_projects`).
    - Avatars hold ordered multi-angle reference images and appearance text for `i2i2v` / `img` character consistency (`list_avatars`, `save_avatar`, `analyze_avatar_reference`, `order_avatar_references`, `generate_avatar_angles`, `cancel_avatar_angles`).
 
-3. Video Durations & Aspect Ratios:
-   - Veo 3.1 modes (`t2v`, `i2v`, `i2i2v`): `duration` supports `4`, `6`, or `8` seconds (default `8`); `aspect_ratio` supports `"16:9"` or `"9:16"`.
+3. Video Durations & Aspect Ratios (Flow JobQueue):
+   - Veo 3.1 modes (`t2v`, `i2v`, `fl2v`, `i2i2v`): `duration` supports `4`, `6`, or `8` seconds (default `8`); `aspect_ratio` supports `"16:9"` or `"9:16"`.
    - Omni 1.1 Flash modes (`flash_t2v`, `flash_i2v`): `duration` supports `4`, `6`, `8`, or `10` seconds (default `10`); `aspect_ratio` supports `"16:9"` or `"9:16"`.
    - Chained clips (`f2v`): `duration` supports `4`, `6`, `8` (Veo 3.1), or `10` seconds (Omni 1.1 Flash), default `8`; `aspect_ratio` supports `"16:9"` or `"9:16"`.
    - Image-only (`img`): `aspect_ratio` supports `"16:9"`, `"9:16"`, or `"1:1"`.
+   - Share finished ZIPs without login for 7 days via `create_job_share_link`.
 
-4. End-to-End Video Production Stages:
-   - Stage 1 (Scenario & Analytics): `fl-scenario` (`list_scenario_projects`, `create_scenario_project`, `control_scenario_project`).
-   - Stage 2 (Prompts): `fl-prompts` or built-in `fl-api` (`start_prompt_generation`, `get_prompt_run_details`).
-   - Stage 3 (Veo / Image Generation): Use `handoff_prompts_to_job` to send finished prompt pairs directly into `JobQueue`, or `submit_generation_job` for custom/Excel/single runs (pass `duration` and `aspect_ratio` as needed).
-   - Stage 4 (Infographics): `start_infographics_run` discovers people/places/artifacts via Wikidata/Wikimedia and renders Remotion cards.
-   - Stage 5 (Voice & Footage): `start_voice_job` (translation + Fish TTS + mixing) and `start_footage_project`.
+4. Production Modules & Orchestration:
+   - Full-Cycle Reels (`fl-reel`, «Ролики»): `get_reels_overview`, `create_reel`, `list_reels`, `get_reel_details`, `update_reel_shares`, `manage_reel_outputs` (YouTube MP3 tracks & localized metadata), `control_reel`, `set_reels_queue_limits`, and `search_epidemic_audio`.
+   - Montage & R2 Infographics (`fl-montage`, «Монтаж»): `get_montage_options`, `create_montage_infographic` / `list_montage_infographics` / `control_montage_infographic`, and `create_montage_edit` / `list_montage_edits` / `control_montage_edit`.
+   - YouTube Auto-Publishing (`auto-youtube`, admin only): `get_youtube_overview`, `list_youtube_octo_profiles`, `manage_youtube_channel`, `schedule_youtube_upload`, `list_youtube_uploads`, `control_youtube_upload`, `set_youtube_queue_limits`.
+   - Scenario (`fl-scenario`), Prompts (`fl-prompts` / built-in `fl-api` + `handoff_prompts_to_job`), Voice (`fl-voice_translator` with `start_voice_job`), Footage (`fl-footage`), and Legacy Remotion Cards (`start_infographics_run`).
 """.strip()
 
 
@@ -122,14 +123,15 @@ def create_mcp_server(
     mcp = MCPServer(
         name="fl-platform",
         title="Motion Pr / Flow Control Plane",
-        description="Monitoring, queues, and multi-stage AI video generation control plane",
+        description="Monitoring, queues, full-cycle reels, montage, publishing, and multi-stage AI video generation control plane",
         instructions=SERVER_INSTRUCTIONS,
-        version="1.0.0",
+        version="2.0.0",
     )
 
     register_monitor_tools(mcp, client)
     register_job_tools(mcp, client)
     register_pipeline_tools(mcp, client)
+    register_studio_tools(mcp, client)
 
     # ------------------------------------------------------------------ MCP Resources
 
@@ -137,7 +139,7 @@ def create_mcp_server(
         "fl://modes",
         name="generation_modes",
         title="Veo & Image Generation Modes",
-        description="All supported generation modes (t2v, flash_t2v, img, i2v, flash_i2v, i2i2v, f2v), supported video durations, aspect ratios, and input specs.",
+        description="All supported generation modes (t2v, flash_t2v, img, i2v, fl2v, flash_i2v, i2i2v, f2v), supported video durations, aspect ratios, and input specs.",
         mime_type="application/json",
     )
     def modes_resource() -> str:
@@ -147,7 +149,7 @@ def create_mcp_server(
         "fl://pipeline",
         name="pipeline_reference",
         title="Platform Pipeline Reference",
-        description="Reference guide to Motion Pr production stages, queues, strategies, and recovery behavior.",
+        description="Reference guide to all Motion Pr microservices, queues, R2 storage, quotas, and YouTube publishing.",
         mime_type="application/json",
     )
     def pipeline_resource() -> str:
@@ -156,10 +158,17 @@ def create_mcp_server(
                 {"stage": 1, "name": "scenario", "service": "fl-scenario", "flow": "analytics -> brief -> plan -> chapters -> done"},
                 {"stage": 2, "name": "prompts", "service": "fl-prompts / fl-api", "flow": "brief/template -> (img, vid) pairs per paragraph"},
                 {"stage": 3, "name": "generation", "service": "fl-api JobQueue", "flow": "queued -> running/waiting -> done (Veo + Nano Banana)"},
-                {"stage": 4, "name": "infographics", "service": "fl-api InfographicsService", "flow": "searching (Wikidata/Wikimedia) -> rendering (Remotion) -> done"},
-                {"stage": 5, "name": "voice", "service": "fl-voice_translator", "flow": "translate -> voice (Fish S2.1 / Drama 3) -> mix"},
-                {"stage": 6, "name": "footage", "service": "fl-footage", "flow": "plan -> search -> extra -> cut -> done"},
+                {"stage": 4, "name": "voice", "service": "fl-voice_translator", "flow": "translate -> voice (Fish S2.1 / Drama 3) -> mix"},
+                {"stage": 5, "name": "reels", "service": "fl-reel", "flow": "voice/script -> storyboard (shares/categories) -> order materials (fl-api/fl-footage/fl-montage) -> render -> R2 + tracks + youtube metadata"},
+                {"stage": 6, "name": "montage", "service": "fl-montage", "flow": "infographics (12+ types, styles, palettes -> mp4/png/zip in R2) & edits (clips + music + brief -> mp4 + DaVinci zip in R2)"},
+                {"stage": 7, "name": "youtube", "service": "auto-youtube", "flow": "reel + octo channel -> scheduled studio upload + multilingual audio/metadata"},
+                {"stage": 8, "name": "infographics_legacy", "service": "fl-api InfographicsService", "flow": "searching (Wikidata/Wikimedia) -> rendering (Remotion) -> done"},
+                {"stage": 9, "name": "footage_internal", "service": "fl-footage", "flow": "plan -> search -> extra -> cut (ordered internally by fl-reel)"},
             ],
+            "admin_services": {
+                "limits": "fl-limits (/api/limits/*) — agy & Claude Code quota tracking, forecasts, and Telegram alerts",
+                "acl_and_usage": "fl-api (/api/admin/users, /api/admin/tabs, /api/admin/usage) — per-user tab permissions and daily launch limits",
+            },
             "job_states": ["queued", "running", "waiting", "done", "stopped", "failed", "cancelled"],
             "strategies": {
                 "parallel": "One worker per enabled browser account concurrently (capped by MAX_ACTIVE_BROWSERS).",
@@ -179,19 +188,43 @@ def create_mcp_server(
         detail = await client.request("GET", f"/api/jobs/{job_id}", caller_headers=extract_caller_headers(ctx))
         return json.dumps(detail, ensure_ascii=False, indent=2, default=str)
 
+    @mcp.resource(
+        "fl://reels/{reel_id}",
+        name="reel_snapshot",
+        title="Reel Snapshot by ID",
+        description="Read a specific `fl-reel` job's status, materials, and R2 artifact flags.",
+        mime_type="application/json",
+    )
+    async def reel_resource(reel_id: str, ctx: Context) -> str:
+        detail = await client.request("GET", f"/api/reels/{reel_id}", caller_headers=extract_caller_headers(ctx))
+        return json.dumps(detail, ensure_ascii=False, indent=2, default=str)
+
     # ------------------------------------------------------------------ MCP Prompts
 
     @mcp.prompt(
         name="ops_health_check",
         title="Operations & Queue Audit",
-        description="Audit active queues, stopped/waiting jobs, browser account cooldowns, and dead proxies.",
+        description="Audit all platform services (`fl-api`, `fl-reel`, `fl-montage`, `auto-youtube`, `fl-limits`), browser accounts, and dead proxies.",
     )
     def ops_health_check() -> str:
         return (
-            "Выполни полный аудит платформы:\n"
-            "1. Вызови `get_system_overview` и `get_accounts_status`.\n"
-            "2. Если есть джобы в статусе `waiting`, `stopped` или `failed`, вызови для них `diagnose_job`.\n"
-            "3. Дай краткую сводку на русском языке: что сейчас генерируется, есть ли узкие места (прокси, квоты изображений/видео, кулдауны) и какие действия рекомендуешь."
+            "Выполни полный аудит платформы Motion Pr:\n"
+            "1. Вызови `get_system_overview`, `get_accounts_status` и `get_subscription_limits`.\n"
+            "2. Если есть джобы Flow в статусе `waiting`, `stopped` или `failed`, вызови для них `diagnose_job`. Также проверь активные очереди `list_reels` и `list_youtube_uploads`.\n"
+            "3. Дай краткую сводку на русском языке: что сейчас в работе во всех модулях, есть ли узкие места (прокси, квоты Flow, лимиты `agy`/Claude, офлайн-воркеры) и какие действия рекомендуешь."
+        )
+
+    @mcp.prompt(
+        name="publish_reel_to_youtube",
+        title="Schedule Reel Publishing on YouTube",
+        description="Verify reel readiness (tracks + localized YouTube metadata) and schedule upload via `auto-youtube`.",
+    )
+    def publish_reel_to_youtube(reel_id: str) -> str:
+        return (
+            f"Подготовь и запланируй выкладку ролика `{reel_id}` на YouTube:\n"
+            f"1. Вызови `get_reel_details(reel_id='{reel_id}', include_tracks=True, include_youtube=True)`.\n"
+            "2. Если дорожки или YouTube-метаданные ещё не готовы, предложи или запусти `manage_reel_outputs`.\n"
+            "3. Вызови `get_youtube_overview`, покажи доступные каналы и согласуй со мной `channel_id` и дату публикации (`YYYY-MM-DD`) перед вызовом `schedule_youtube_upload`."
         )
 
     @mcp.prompt(

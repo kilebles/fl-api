@@ -18,20 +18,67 @@ def _ctx_headers(ctx: Context | None):
     return extract_caller_headers(ctx)
 
 
+def _compact_limits_detail(raw: Any) -> dict[str, Any]:
+    """Summarize `/api/limits/status` so `get_system_overview` stays compact."""
+    if not isinstance(raw, dict):
+        return {}
+    accounts_out: list[dict[str, Any]] = []
+    for acc in raw.get("accounts") or []:
+        if not isinstance(acc, dict):
+            continue
+        buckets_summary = {}
+        for bname, bval in (acc.get("buckets") or {}).items():
+            if isinstance(bval, dict):
+                buckets_summary[bname] = {
+                    k: bval.get(k) for k in ("left_pct", "used_pct", "status", "reset_at", "eta") if bval.get(k) is not None
+                }
+        accounts_out.append({
+            "name": acc.get("name") or acc.get("id"),
+            "provider": acc.get("provider"),
+            "status": acc.get("status"),
+            "buckets": buckets_summary,
+        })
+    return {
+        "updated_at": raw.get("updated_at") or raw.get("at"),
+        "alerts_active": len(raw.get("alerts") or []) if isinstance(raw.get("alerts"), list) else raw.get("alerts_active"),
+        "accounts": accounts_out,
+    }
+
+
 async def build_system_overview(client: FlPlatformClient, caller_headers=None) -> dict[str, Any]:
     """Gather a live cross-service snapshot of queues, accounts, and upstream stages."""
     health_task = client.probe_optional("/health", caller_headers=caller_headers)
     jobs_task = client.request("GET", "/api/jobs", params={"limit": 100}, caller_headers=caller_headers)
     info_task = client.request("GET", "/api/infographics/runs", caller_headers=caller_headers)
+    reels_task = client.probe_optional("/api/reels/health", caller_headers=caller_headers)
+    montage_task = client.probe_optional("/api/montage/health", caller_headers=caller_headers)
+    youtube_task = client.probe_optional("/api/youtube/health", caller_headers=caller_headers)
+    limits_task = client.probe_optional("/api/limits/status", caller_headers=caller_headers)
     scenario_task = client.probe_optional("/api/scenario/health", caller_headers=caller_headers)
     prompts_task = client.probe_optional("/api/prompts/health", caller_headers=caller_headers)
     voice_task = client.probe_optional("/api/voice/queue", caller_headers=caller_headers)
     footage_task = client.probe_optional("/api/footage/health", caller_headers=caller_headers)
 
-    health, jobs_res, info_res, scenario_h, prompts_h, voice_q, footage_h = await asyncio.gather(
+    (
+        health,
+        jobs_res,
+        info_res,
+        reels_h,
+        montage_h,
+        youtube_h,
+        limits_h,
+        scenario_h,
+        prompts_h,
+        voice_q,
+        footage_h,
+    ) = await asyncio.gather(
         health_task,
         jobs_task,
         info_task,
+        reels_task,
+        montage_task,
+        youtube_task,
+        limits_task,
         scenario_task,
         prompts_task,
         voice_task,
@@ -71,8 +118,9 @@ async def build_system_overview(client: FlPlatformClient, caller_headers=None) -
 
     accounts_summary: dict[str, Any]
     try:
-        accs: list[dict[str, Any]] = await client.request("GET", "/api/accounts", caller_headers=caller_headers)
-        enabled = [a for a in accs if a.get("enabled", True)]
+        accs_raw = await client.request("GET", "/api/accounts", caller_headers=caller_headers)
+        accs: list[dict[str, Any]] = accs_raw if isinstance(accs_raw, list) else []
+        enabled = [a for a in accs if isinstance(a, dict) and a.get("enabled", True)]
         ready_all = [
             a
             for a in enabled
@@ -106,6 +154,9 @@ async def build_system_overview(client: FlPlatformClient, caller_headers=None) -
         except PlatformAPIError:
             pass
 
+    if isinstance(limits_h, dict) and limits_h.get("state") == "online":
+        limits_h = {**limits_h, "detail": _compact_limits_detail(limits_h.get("detail"))}
+
     return {
         "core_health": health if isinstance(health, dict) else {"state": "error", "detail": str(health)},
         "job_queue": {
@@ -118,6 +169,10 @@ async def build_system_overview(client: FlPlatformClient, caller_headers=None) -
             "active": active_infographics,
         },
         "upstream_services": {
+            "reels": reels_h if isinstance(reels_h, dict) else {"state": "error"},
+            "montage": montage_h if isinstance(montage_h, dict) else {"state": "error"},
+            "youtube": youtube_h if isinstance(youtube_h, dict) else {"state": "error"},
+            "limits": limits_h if isinstance(limits_h, dict) else {"state": "error"},
             "scenario": scenario_h if isinstance(scenario_h, dict) else {"state": "error"},
             "prompts": prompts_h if isinstance(prompts_h, dict) else {"state": "error"},
             "voice": voice_q if isinstance(voice_q, dict) else {"state": "error"},
@@ -292,3 +347,114 @@ def register_monitor_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
             "account_blockers": account_blockers,
             "recent_logs": recent_logs,
         }
+
+    # ------------------------------------------------------------------ fl-limits & Admin ACL / Usage
+
+    @mcp.tool(
+        title="Get AI Subscription Limits",
+        annotations=READ_ONLY,
+    )
+    async def get_subscription_limits(
+        include_alerts: bool = True,
+        alerts_limit: int = 20,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Inspect agy / Claude Code subscription quota buckets, reset forecasts, collectors, and alerts via `fl-limits` (admin only)."""
+        headers = _ctx_headers(ctx)
+        if include_alerts:
+            status_res, alerts_res = await asyncio.gather(
+                client.request("GET", "/api/limits/status", caller_headers=headers),
+                client.request(
+                    "GET",
+                    "/api/limits/alerts",
+                    params={"limit": min(max(alerts_limit, 1), 200)},
+                    caller_headers=headers,
+                ),
+            )
+            return {"status": status_res, "alerts": alerts_res}
+        status_res = await client.request("GET", "/api/limits/status", caller_headers=headers)
+        return {"status": status_res}
+
+    @mcp.tool(
+        title="Get Subscription Limit History",
+        annotations=READ_ONLY,
+    )
+    async def get_subscription_limit_history(
+        account: str,
+        bucket: str,
+        hours: float = 168.0,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Fetch time-series usage history for a specific account and quota bucket from `fl-limits` (admin only)."""
+        return await client.request(
+            "GET",
+            "/api/limits/history",
+            params={"account": account, "bucket": bucket, "hours": hours},
+            caller_headers=_ctx_headers(ctx),
+        )
+
+    @mcp.tool(
+        title="List Platform Users & Tabs",
+        annotations=READ_ONLY,
+    )
+    async def list_platform_users(ctx: Context | None = None) -> dict[str, Any]:
+        """List all registered users, roles, `allowed_tabs` ACL, daily `tab_limits`, and activity counters (admin only)."""
+        headers = _ctx_headers(ctx)
+        users, tabs = await asyncio.gather(
+            client.request("GET", "/api/admin/users", caller_headers=headers),
+            client.request("GET", "/api/admin/tabs", caller_headers=headers),
+        )
+        return {"count": len(users), "tabs": tabs, "users": users}
+
+    @mcp.tool(
+        title="Update User Role, Tabs & Quotas",
+        annotations=SAFE_MUTATE,
+    )
+    async def update_platform_user(
+        user_id: str,
+        role: Literal["user", "admin"] | None = None,
+        is_active: bool | None = None,
+        allowed_tabs: list[str] | None = None,
+        clear_allowed_tabs: bool = False,
+        tab_limits: dict[str, int] | None = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Update a user's `role`, `is_active`, allowed UI tabs (`allowed_tabs`, or set `clear_allowed_tabs=True` for full access), and daily `tab_limits` (admin only)."""
+        body: dict[str, Any] = {}
+        if role is not None:
+            body["role"] = role
+        if is_active is not None:
+            body["is_active"] = is_active
+        if clear_allowed_tabs:
+            body["allowed_tabs"] = None
+        elif allowed_tabs is not None:
+            body["allowed_tabs"] = allowed_tabs
+        if tab_limits is not None:
+            body["tab_limits"] = tab_limits
+        if not body:
+            raise ValueError("Provide at least one field to update (`role`, `is_active`, `allowed_tabs`, `clear_allowed_tabs`, or `tab_limits`).")
+        return await client.request(
+            "PATCH",
+            f"/api/admin/users/{user_id}",
+            json_body=body,
+            caller_headers=_ctx_headers(ctx),
+        )
+
+    @mcp.tool(
+        title="Get Platform Usage Analytics",
+        annotations=READ_ONLY,
+    )
+    async def get_platform_usage(
+        days: int = 7,
+        user_id: str | None = None,
+        tab: str | None = None,
+        limit: int = 100,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Fetch per-tab and per-user launch/activity metrics across Motion Pr over the last `days` (admin only)."""
+        return await client.request(
+            "GET",
+            "/api/admin/usage",
+            params={"days": min(max(days, 1), 90), "user_id": user_id, "tab": tab, "limit": min(max(limit, 1), 500)},
+            caller_headers=_ctx_headers(ctx),
+        )

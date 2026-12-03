@@ -157,7 +157,7 @@ Not here: translation + Fish voiceover + mixing and their web API live in `../fl
 ## MCP Control Plane (`/api/mcp` & `scripts/mcp_server.py`)
 
 Streamable HTTP MCP server (`mcp==2.3.0`) mounted at `/api/mcp` (and `/mcp`) plus standalone `stdio` entrypoint `uv run python scripts/mcp_server.py`.
-Exposes 46 tools, resources (`fl://modes`, `fl://pipeline`, `fl://jobs/{job_id}`), and prompts (`ops_health_check`, `launch_video_pipeline`, `troubleshoot_job`) across monitoring, browser account cooldowns/proxies, `JobQueue`, projects/avatars, prompts, infographics, and optional upstream microservices (`fl-scenario`, `fl-prompts`, `fl-voice`, `fl-footage`).
+Exposes 81 tools, resources (`fl://modes`, `fl://pipeline`, `fl://jobs/{job_id}`, `fl://reels/{reel_id}`), and prompts (`ops_health_check`, `launch_video_pipeline`, `publish_reel_to_youtube`, `troubleshoot_job`) across monitoring, browser account cooldowns/proxies, `JobQueue` + 7-day archive links, projects/avatars, prompts, infographics, subscription quotas (`fl-limits`), admin user ACL/usage, and upstream microservices (`fl-reel`, `fl-montage`, `auto-youtube`, `fl-scenario`, `fl-prompts`, `fl-voice`, `fl-footage`).
 Authenticated via personal MCP keys (`GET/POST/DELETE /api/auth/tokens`, `flk_…`), service `API_TOKEN`, or `fl_session` (`Authorization: Bearer …` or `?token=…`); Caddy `GET /api/auth/verify` also validates `flk_…` keys and emits signed `X-Fl-Gateway-Auth`.
 
 ## Usage

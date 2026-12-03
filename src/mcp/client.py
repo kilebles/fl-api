@@ -106,6 +106,10 @@ class FlPlatformClient:
         self.prompts_url = settings.prompts_api_url.rstrip("/") if settings.prompts_api_url else self.gateway_url
         self.voice_url = settings.voice_api_url.rstrip("/") if settings.voice_api_url else self.gateway_url
         self.footage_url = settings.footage_api_url.rstrip("/") if settings.footage_api_url else self.gateway_url
+        self.reels_url = settings.reels_api_url.rstrip("/") if settings.reels_api_url else self.gateway_url
+        self.montage_url = settings.montage_api_url.rstrip("/") if settings.montage_api_url else self.gateway_url
+        self.limits_url = settings.limits_api_url.rstrip("/") if settings.limits_api_url else self.gateway_url
+        self.youtube_url = settings.youtube_api_url.rstrip("/") if settings.youtube_api_url else self.gateway_url
 
     def _headers(
         self,
@@ -142,6 +146,18 @@ class FlPlatformClient:
         if path.startswith("/api/footage"):
             target = self.footage_url or (None if self._asgi_app else self.base_url)
             return "fl-footage", target, False
+        if path.startswith("/api/reels"):
+            target = self.reels_url or (None if self._asgi_app else self.base_url)
+            return "fl-reel", target, False
+        if path.startswith("/api/montage"):
+            target = self.montage_url or (None if self._asgi_app else self.base_url)
+            return "fl-montage", target, False
+        if path.startswith("/api/limits"):
+            target = self.limits_url or (None if self._asgi_app else self.base_url)
+            return "fl-limits", target, False
+        if path.startswith("/api/youtube"):
+            target = self.youtube_url or (None if self._asgi_app else self.base_url)
+            return "fl-youtube", target, False
         if path.startswith("/api/prompts/projects") or path in (
             "/api/prompts/health",
             "/api/prompts/options",
@@ -150,7 +166,7 @@ class FlPlatformClient:
         ) or path.startswith("/api/prompts/niches/") or path.startswith("/api/prompts/templates/builtin/"):
             target = self.prompts_url or (None if self._asgi_app else self.base_url)
             return "fl-prompts", target, False
-        if self.settings.mcp_gateway_url and not path.startswith(("/api/auth", "/api/projects", "/api/infographics")):
+        if self.settings.mcp_gateway_url and not path.startswith(("/api/auth", "/api/admin", "/api/projects", "/api/infographics")):
             return "fl-api", self.settings.mcp_gateway_url.rstrip("/"), False
         if self._asgi_app is not None:
             return "fl-api", "http://fl-internal.local", True
@@ -291,4 +307,6 @@ class FlPlatformClient:
         except PlatformAPIError as exc:
             if exc.status_code == 404:
                 return {"service": service, "state": "not_mounted", "detail": exc.detail}
+            if exc.status_code in (401, 403):
+                return {"service": service, "state": "restricted", "status_code": exc.status_code, "detail": exc.detail}
             return {"service": service, "state": "offline", "status_code": exc.status_code, "error": exc.detail}
