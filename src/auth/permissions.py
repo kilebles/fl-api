@@ -351,6 +351,10 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         )
 
     if path == "/api/montage/edits" or path.startswith("/api/montage/edits/"):
+        # куски загрузки частями (08.12: по 90 МиБ — 2 ГБ это 23 запроса), список и сообщения буфера на Linux — не
+        # действия пользователя: в «Мониторинг» не идут; запуск — POST /api/montage/edits или …/relay/start
+        if "/uploads" in path or path.endswith(("/relay/list", "/relay/report", "/relay/status")):
+            return RoutePolicy(required_any=("edit",), tab="edit", kind="read")
         return _classify_mutation(
             m,
             path,

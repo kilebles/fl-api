@@ -290,3 +290,15 @@ def test_new_clients_get_default_tabs_and_gateway_marks_team(tmp_path: Path):
         # админ открыл клиенту все вкладки — он команда
         assert admin_c.patch(f"/api/admin/users/{cli['id']}", json={"allowed_tabs": None}).status_code == 200
         assert gw(cli_c)["team"] is True
+
+
+def test_montage_upload_pieces_and_relay_are_not_actions():
+    from src.auth.permissions import classify_request
+
+    assert classify_request("PUT", "/api/montage/edits/uploads/abc?offset=0").kind == "read"
+    assert classify_request("POST", "/api/montage/edits/uploads").kind == "read"
+    assert classify_request("PUT", "/api/montage/edits/relay/uploads/abc?offset=0").kind == "read"
+    assert classify_request("POST", "/api/montage/edits/relay/report").kind == "read"
+    start = classify_request("POST", "/api/montage/edits/relay/start")
+    assert start.kind == "launch" and start.tab == "edit" and start.required_any == ("edit",)
+    assert classify_request("POST", "/api/montage/edits").kind == "launch"
