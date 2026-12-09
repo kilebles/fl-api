@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import json
 from typing import Any
 from urllib.parse import urlparse
 
@@ -17,7 +17,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from src.api.auth import get_principal
 from src.core.settings import Settings
-from src.mcp.client import FlPlatformClient, extract_caller_headers
+from src.mcp.client import LOCAL_FILES_STATE, FlPlatformClient, extract_caller_headers
 from src.mcp.tools_jobs import build_modes_catalog, register_job_tools
 from src.mcp.tools_monitor import register_monitor_tools
 from src.mcp.tools_pipeline import register_pipeline_tools
@@ -98,11 +98,16 @@ class _AuthenticatedMCPASGIApp:
             return
         request = Request(scope)
         try:
-            await get_principal(request)
+            principal = await get_principal(request)
         except HTTPException as exc:
             resp = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
             await resp(scope, receive, send)
             return
+        # files on the server's disk (`*_path` arguments) — only for an admin or the service token
+        user = getattr(principal, "user", None)
+        scope.setdefault("state", {})[LOCAL_FILES_STATE] = bool(
+            getattr(principal, "is_service", False) or (user is not None and getattr(user, "role", "") == "admin")
+        )
         await inner(scope, receive, send)
 
 

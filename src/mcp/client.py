@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import io
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import docx
 import httpx
+from mcp.server.mcpserver.exceptions import ToolError
 from starlette.types import ASGIApp
 
 from src.core.settings import Settings
@@ -66,6 +68,27 @@ def extract_caller_headers(ctx: Any) -> Mapping[str, str] | None:
         except Exception:
             pass
     return out or None
+
+
+LOCAL_FILES_STATE = "fl_local_files"
+LOCAL_FILES_DENIED = (
+    "Пути к файлам на сервере по HTTP доступны только администратору: передайте текст (`script_text`, `text`, "
+    "`scenario_text`) или загрузите файл на сайте."
+)
+
+
+def local_path(ctx: Any, raw: str) -> Path:
+    """A file on the MCP server's own disk. Over HTTP only for an admin or the service token (09.12: a client's key
+    must not read the server's files through `*_path` arguments); stdio and in-process calls — as before."""
+    request = None
+    try:
+        request = ctx.request_context.request if ctx is not None else None
+    except (AttributeError, LookupError, ValueError):  # outside a request (stdio, tests)
+        request = None
+    scope = getattr(request, "scope", None)
+    if isinstance(scope, dict) and not (scope.get("state") or {}).get(LOCAL_FILES_STATE):
+        raise ToolError(LOCAL_FILES_DENIED)  # ToolError — the model sees why, other errors are hidden
+    return Path(raw).expanduser().resolve()
 
 
 def _infer_gateway_url(settings: Settings) -> str | None:

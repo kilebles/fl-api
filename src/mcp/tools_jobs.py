@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 
 from src.jobs.modes import MODES, Mode, Strategy
-from src.mcp.client import FlPlatformClient, extract_caller_headers, with_style
+from src.mcp.client import (
+    FlPlatformClient,
+    extract_caller_headers,
+    local_path,
+    with_style,
+)
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
 CREATE_ACTION = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
@@ -248,7 +252,7 @@ def register_job_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
         ctx: Context | None = None,
     ) -> dict[str, Any]:
         """Upload a local picture (.jpg, .jpeg, .png, .webp) to the object store for use as a static_image, end_image, or avatar reference."""
-        path = Path(file_path).expanduser().resolve()
+        path = local_path(ctx, file_path)
         if not path.is_file():
             raise ValueError(f"Local file not found: {path}")
         content = await asyncio.to_thread(path.read_bytes)
@@ -306,7 +310,7 @@ def register_job_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
 
         raw_rows: list[dict[str, Any]]
         if xlsx_path:
-            path = Path(xlsx_path).expanduser().resolve()
+            path = local_path(ctx, xlsx_path)
             if not path.is_file():
                 raise ValueError(f"Excel file not found: {path}")
             parsed = await client.request(
