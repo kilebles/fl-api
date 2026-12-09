@@ -43,7 +43,7 @@ APP_TABS: tuple[TabSpec, ...] = (
     TabSpec("generations", "Генерации", "tools", ("/", "/batch", "/jobs"), "#7c8aa0"),
     TabSpec("avatars", "Аватар", "tools", ("/avatars",), "#a78bfa"),
     TabSpec("footage", "Поиск видео", "tools", ("/footage",), "#4fb3a9"),
-    TabSpec("graphics", "Графика", "tools", ("/graphics",), "#38bdf8"),
+    TabSpec("graphics", "Карточки", "tools", ("/graphics",), "#38bdf8"),
     TabSpec("music", "Музыка", "tools", ("/music",), "#f472b6", dev=True),
     TabSpec("edit", "Монтаж", "tools", ("/edit",), "#4a9be8"),
     TabSpec("docs", "Документация", "bottom", ("/docs",), "#94a3b8"),
@@ -337,7 +337,8 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         or path == "/api/montage/infographics"
         or path.startswith("/api/montage/infographics/")
     ):
-        # «Инфографика» fl-montage живёт на странице «Монтаж» — её открывает и «Монтаж»; «Графика» fl-api — только своя
+        # «Инфографика» fl-montage живёт на странице «Монтаж» — её открывает и «Монтаж»; карточки fl-api (вкладка «Карточки»,
+        # до 09.12 «Графика») — только своя. Подписи в «Мониторинге» — по тому, что это на самом деле
         montage = path == "/api/montage/infographics" or path.startswith("/api/montage/infographics/")
         return _classify_mutation(
             m,
@@ -346,8 +347,8 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
             required_any=("graphics", "edit") if montage else ("graphics",),
             launch=("/retry", "/run", "/start", "/render"),
             exact_launch_paths=("/api/infographics/runs", "/api/montage/infographics"),
-            launch_label="Инфографика",
-            mutation_label="Графика",
+            launch_label="Инфографика" if montage else "Карточки",
+            mutation_label="Инфографика" if montage else "Карточки",
         )
 
     if path == "/api/montage/edits" or path.startswith("/api/montage/edits/"):
