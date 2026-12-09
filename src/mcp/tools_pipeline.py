@@ -3,15 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 
 from src.jobs.modes import MODES, Mode, Strategy
-from src.mcp.client import FlPlatformClient, PlatformAPIError, docx_bytes_from_text, extract_caller_headers
-from src.mcp.tools_jobs import enrich_job_rows, resolve_avatar_refs, resolve_project_style
+from src.mcp.client import (
+    FlPlatformClient,
+    PlatformAPIError,
+    docx_bytes_from_text,
+    extract_caller_headers,
+    local_path,
+)
+from src.mcp.tools_jobs import (
+    enrich_job_rows,
+    resolve_avatar_refs,
+    resolve_project_style,
+)
 from src.prompts.scenario import parse_scenario
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
@@ -32,6 +41,7 @@ async def _scenario_docx_bytes(
     scenario_project_id: str | None = None,
     default_title: str = "scenario",
     caller_headers=None,
+    ctx: Any = None,
 ) -> tuple[str, bytes]:
     """Obtain `(filename, docx_bytes)` from a local `.docx`, raw text, or a finished `fl-scenario` project."""
     given = sum(1 for x in (docx_path, scenario_text, scenario_project_id) if x)
@@ -39,7 +49,7 @@ async def _scenario_docx_bytes(
         raise ValueError("Provide exactly one of `docx_path`, `scenario_text`, or `scenario_project_id`.")
 
     if docx_path:
-        path = Path(docx_path).expanduser().resolve()
+        path = local_path(ctx, docx_path)
         if not path.is_file():
             raise ValueError(f"File not found: {path}")
         raw = await asyncio.to_thread(path.read_bytes)
@@ -133,7 +143,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
         headers = _ctx_headers(ctx)
         keys = list(image_keys or [])
         for raw_path in local_image_paths or []:
-            path = Path(raw_path).expanduser().resolve()
+            path = local_path(ctx, raw_path)
             if not path.is_file():
                 raise ValueError(f"Avatar image file not found: {path}")
             uploaded = await client.request(
@@ -206,7 +216,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
         headers = _ctx_headers(ctx)
         resolved_key = image_key
         if file_path:
-            path = Path(file_path).expanduser().resolve()
+            path = local_path(ctx, file_path)
             if not path.is_file():
                 raise ValueError(f"Reference image file not found: {path}")
             uploaded = await client.request(
@@ -518,7 +528,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
         if bool(brief_text) == bool(brief_file_path):
             raise ValueError("Provide exactly one of `brief_text` or `brief_file_path`.")
         if brief_file_path:
-            path = Path(brief_file_path).expanduser().resolve()
+            path = local_path(ctx, brief_file_path)
             if not path.is_file():
                 raise ValueError(f"Brief file not found: {path}")
             filename = path.name
@@ -573,7 +583,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
             if scenario_project_id:
                 script_spec = {"source": "project", "id": scenario_project_id}
             elif scenario_file_path:
-                path = Path(scenario_file_path).expanduser().resolve()
+                path = local_path(ctx, scenario_file_path)
                 if not path.is_file():
                     raise ValueError(f"Scenario file not found: {path}")
                 paragraphs = await asyncio.to_thread(parse_scenario, path.name, path.read_bytes())
@@ -607,6 +617,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
             scenario_project_id=scenario_project_id,
             default_title=title or "scenario",
             caller_headers=headers,
+            ctx=ctx,
         )
         form_data: dict[str, Any] = {
             "template_id": template_id,
@@ -803,6 +814,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
             scenario_project_id=scenario_project_id,
             default_title=title,
             caller_headers=headers,
+            ctx=ctx,
         )
         form_data: dict[str, Any] = {
             "categories": ",".join(chosen),
@@ -895,6 +907,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
                 scenario_project_id=scenario_project_id,
                 default_title=title or "script",
                 caller_headers=headers,
+                ctx=ctx,
             )
             uploaded = await client.request(
                 "POST",
@@ -987,7 +1000,7 @@ def register_pipeline_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
             payload["voice_job"] = voice_job_id
         else:
             assert script_path is not None
-            p = Path(script_path).expanduser().resolve()
+            p = local_path(ctx, script_path)
             if not p.is_file():
                 raise ValueError(f"Script file not found: {p}")
             files = {"script": (p.name, await asyncio.to_thread(p.read_bytes))}

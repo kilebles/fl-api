@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 
-from src.mcp.client import FlPlatformClient, PlatformAPIError, extract_caller_headers
+from src.mcp.client import (
+    FlPlatformClient,
+    PlatformAPIError,
+    extract_caller_headers,
+    local_path,
+)
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
 CREATE_ACTION = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
@@ -167,7 +171,7 @@ def register_studio_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
             if bool(script_path) == bool(script_text):
                 raise ValueError("When `source='file'`, provide exactly one of `script_path` or `script_text`.")
             if script_path:
-                p = Path(script_path).expanduser().resolve()
+                p = local_path(ctx, script_path)
                 if not p.is_file():
                     raise ValueError(f"Script file not found: {p}")
                 files = {"script": (p.name, await asyncio.to_thread(p.read_bytes))}
@@ -358,7 +362,7 @@ def register_studio_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
 
         headers = _ctx_headers(ctx)
         if file_path:
-            p = Path(file_path).expanduser().resolve()
+            p = local_path(ctx, file_path)
             if not p.is_file():
                 raise ValueError(f"Infographics source file not found: {p}")
             return await client.request(
@@ -452,17 +456,17 @@ def register_studio_tools(mcp: MCPServer, client: FlPlatformClient) -> None:
 
         files: list[tuple[str, tuple[str, bytes]]] = []
         for raw_path in media_paths:
-            p = Path(raw_path).expanduser().resolve()
+            p = local_path(ctx, raw_path)
             if not p.is_file():
                 raise ValueError(f"Media file not found: {p}")
             files.append(("media", (p.name, await asyncio.to_thread(p.read_bytes))))
         if voice_path:
-            vp = Path(voice_path).expanduser().resolve()
+            vp = local_path(ctx, voice_path)
             if not vp.is_file():
                 raise ValueError(f"Voice file not found: {vp}")
             files.append(("voice", (vp.name, await asyncio.to_thread(vp.read_bytes))))
         if music_path:
-            mp = Path(music_path).expanduser().resolve()
+            mp = local_path(ctx, music_path)
             if not mp.is_file():
                 raise ValueError(f"Music file not found: {mp}")
             files.append(("music", (mp.name, await asyncio.to_thread(mp.read_bytes))))

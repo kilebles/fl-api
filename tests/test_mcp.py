@@ -425,6 +425,43 @@ async def test_mcp_respects_non_admin_user_isolation(tmp_path: Path):
                     assert bob_projects == []
 
 
+async def test_mcp_server_files_only_for_admin(tmp_path: Path):
+    """A client's key must not read the server's own files through `*_path` arguments (09.12)."""
+    secret = tmp_path / "secret.png"
+    secret.write_bytes(b"\x89PNG\r\n\x1a\nnot-for-clients")
+    settings = _make_settings(tmp_path, first_user_admin=False)
+    app = create_app(settings)
+
+    async with app.router.lifespan_context(app):
+        _, _, client_token = await app.state.auth.login_or_register_google(
+            google_sub="sub-carol", email="carol@example.com", email_verified=True, name="Carol", picture=None
+        )
+
+        async def call(headers: dict[str, str], tool: str, args: dict[str, Any]):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost:8000", headers=headers
+            ) as http:
+                async with streamable_http_client("http://localhost:8000/api/mcp", http_client=http) as (rs, ws):
+                    async with ClientSession(rs, ws) as mcp:
+                        await mcp.initialize()
+                        return await mcp.call_tool(tool, args)
+
+        client = {"Authorization": f"Bearer {client_token}"}
+        for tool, args in (
+            ("upload_input_image", {"file_path": str(secret)}),
+            ("create_reel", {"title": "x", "source": "file", "script_path": str(secret)}),
+            ("create_montage_edit", {"description": "x", "media_paths": [str(secret)]}),
+            ("create_montage_infographic", {"file_path": str(secret)}),
+            ("save_avatar", {"name": "x", "local_image_paths": [str(secret)]}),
+        ):
+            res = await call(client, tool, args)
+            assert res.is_error, tool
+            assert "только администратору" in res.content[0].text, (tool, res.content[0].text)
+
+        service = await call({"Authorization": "Bearer test-mcp-secret"}, "upload_input_image", {"file_path": str(secret)})
+        assert _call_result_json(service)["key"].startswith("inputs/")
+
+
 async def test_stdio_mcp_script_handshake():
     import sys
 
