@@ -302,3 +302,14 @@ def test_montage_upload_pieces_and_relay_are_not_actions():
     start = classify_request("POST", "/api/montage/edits/relay/start")
     assert start.kind == "launch" and start.tab == "edit" and start.required_any == ("edit",)
     assert classify_request("POST", "/api/montage/edits").kind == "launch"
+
+
+def test_montage_infographics_count_in_the_edit_tab():
+    """09.12: запуск инфографики fl-montage — вкладка «edit» (лимит «Монтажа своих файлов»), карточки fl-api — «graphics»."""
+    from src.auth.permissions import classify_request
+
+    info = classify_request("POST", "/api/montage/infographics")
+    assert (info.tab, info.kind, info.action) == ("edit", "launch", "Инфографика")
+    assert set(info.required_any) == {"graphics", "edit"}
+    cards = classify_request("POST", "/api/infographics/runs")
+    assert (cards.tab, cards.kind, cards.action) == ("graphics", "launch", "Карточки")

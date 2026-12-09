@@ -337,13 +337,14 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         or path == "/api/montage/infographics"
         or path.startswith("/api/montage/infographics/")
     ):
-        # «Инфографика» fl-montage живёт на странице «Монтаж» — её открывает и «Монтаж»; карточки fl-api (вкладка «Карточки»,
-        # до 09.12 «Графика») — только своя. Подписи в «Мониторинге» — по тому, что это на самом деле
+        # «Инфографика» fl-montage живёт рядом с «Монтажом своих файлов» — её открывает и «Монтаж», запуски и дневной
+        # лимит — по вкладке «edit» (09.12, Данил: лимит «Монтажа» должен считать и инфографику); карточки fl-api
+        # (вкладка «Карточки», до 09.12 «Графика») — только своя вкладка
         montage = path == "/api/montage/infographics" or path.startswith("/api/montage/infographics/")
         return _classify_mutation(
             m,
             path,
-            tab="graphics",
+            tab="edit" if montage else "graphics",
             required_any=("graphics", "edit") if montage else ("graphics",),
             launch=("/retry", "/run", "/start", "/render"),
             exact_launch_paths=("/api/infographics/runs", "/api/montage/infographics"),
