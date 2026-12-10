@@ -72,6 +72,7 @@ def test_personal_referral_25_percent_tokens_and_admin_crud(tmp_path: Path):
         assert ref_res.status_code == 200, ref_res.text
         ref_data = ref_res.json()
         assert ref_data["commission_pct"] == 25
+        assert ref_data["signup_bonus"] == 50.0
         assert ref_data["invited_count"] == 0
         assert ref_data["total_earned"] == 0.0
         assert ref_data["url"] == f"https://motionpr.org/register?ref={ref_data['code']}"
@@ -88,6 +89,7 @@ def test_personal_referral_25_percent_tokens_and_admin_crud(tmp_path: Path):
             password="password123",
             ref_code=ref_data["code"],
         )
+        assert bob["credits_balance"] == 50.0
 
         # Alice sees invited_count == 1
         assert alice_c.get("/api/auth/referral").json()["invited_count"] == 1
@@ -99,7 +101,7 @@ def test_personal_referral_25_percent_tokens_and_admin_crud(tmp_path: Path):
         )
         assert grant.status_code == 200, grant.text
         g = grant.json()
-        assert g["credits_balance"] == 100.0
+        assert g["credits_balance"] == 150.0
         assert g["referral_awarded"] == {
             "referrer_id": alice["id"],
             "referrer_username": "alice",
@@ -122,7 +124,7 @@ def test_personal_referral_25_percent_tokens_and_admin_crud(tmp_path: Path):
             json={"amount": 40, "reason": "Ручная корректировка", "trigger_referral": False},
         )
         assert grant2.status_code == 200
-        assert grant2.json()["credits_balance"] == 140.0
+        assert grant2.json()["credits_balance"] == 190.0
         assert grant2.json()["referral_awarded"] is None
         assert alice_c.get("/api/auth/me").json()["credits_balance"] == 25.0
 

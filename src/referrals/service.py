@@ -15,6 +15,7 @@ from src.auth.service import UserNotFoundError, UserRecord, display_username
 from src.core.db import Base, Database
 
 DEFAULT_COMMISSION_PCT = 25
+DEFAULT_SIGNUP_BONUS = 50.0
 _CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{2,39}$")
 
 
@@ -148,7 +149,7 @@ class ReferralService:
                 label=f"Личная (@{display_username(user)})",
                 owner_user_id=user_id,
                 commission_pct=DEFAULT_COMMISSION_PCT,
-                signup_bonus=0.0,
+                signup_bonus=DEFAULT_SIGNUP_BONUS,
                 allowed_tabs_json=None,
                 max_uses=None,
                 uses_count=0,
