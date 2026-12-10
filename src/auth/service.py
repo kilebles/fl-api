@@ -16,7 +16,7 @@ from typing import Any
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from loguru import logger
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, delete, func, select, text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -88,6 +88,9 @@ class UserRecord(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     allowed_tabs_json: Mapped[str | None] = mapped_column(Text, default=None)
     tab_limits_json: Mapped[str | None] = mapped_column(Text, default=None)
+    credits_balance: Mapped[float | None] = mapped_column(Float, default=0.0)
+    referred_by_link_id: Mapped[str | None] = mapped_column(String(32), index=True, default=None)
+    referred_by_user_id: Mapped[str | None] = mapped_column(String(32), index=True, default=None)
     email_verified_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)

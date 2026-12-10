@@ -51,6 +51,7 @@ from src.mcp import mcp_lifespan, mount_mcp_on_app
 from src.projects.service import ProjectNotFoundError, ProjectService
 from src.prompts.llm import LLMClient, LLMNotConfiguredError
 from src.prompts.service import NotFoundError, PromptService
+from src.referrals.service import ReferralError, ReferralNotFoundError, ReferralService
 from src.storage.objects import LocalObjectStore, ObjectStore, make_object_store
 
 
@@ -95,6 +96,7 @@ def create_app(
         app.state.oauth_secret = settings.auth_secret or secrets.token_hex(32)
         app.state.auth = auth
         app.state.usage = usage
+        app.state.referrals = ReferralService(db)
         app.state.mailer = mailer or ResendMailer(settings.resend_api_key, settings.resend_from)
         app.state.accounts = accounts
         app.state.objects = store
@@ -200,7 +202,8 @@ def create_app(
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
     @app.exception_handler(AuthError)
-    async def _auth_error(request: Request, exc: AuthError) -> JSONResponse:
+    @app.exception_handler(ReferralError)
+    async def _auth_error(request: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
     @app.exception_handler(JobNotFoundError)
@@ -220,6 +223,7 @@ def create_app(
     @app.exception_handler(SessionNotFoundError)
     @app.exception_handler(ApiTokenNotFoundError)
     @app.exception_handler(UserNotFoundError)
+    @app.exception_handler(ReferralNotFoundError)
     async def _library_not_found(request: Request, exc: LookupError) -> JSONResponse:
         return JSONResponse({"detail": f"{exc} not found"}, status_code=404)
 

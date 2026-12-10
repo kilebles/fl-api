@@ -32,6 +32,7 @@ from src.auth.service import (
 from src.auth.usage import UsageTracker
 from src.core.settings import Settings
 from src.core.time import UtcDatetime
+from src.referrals.service import DEFAULT_COMMISSION_PCT, ReferralService
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -50,6 +51,10 @@ def get_auth(request: Request) -> AuthService:
 
 def get_usage(request: Request) -> UsageTracker:
     return request.app.state.usage
+
+
+def get_referrals(request: Request) -> ReferralService:
+    return request.app.state.referrals
 
 
 def get_mailer(request: Request) -> ResendMailer:
@@ -237,6 +242,7 @@ LoggedUser = Annotated[Principal, Depends(require_user)]
 AdminCaller = Annotated[Principal, Depends(require_admin)]
 Auth = Annotated[AuthService, Depends(get_auth)]
 Usage = Annotated[UsageTracker, Depends(get_usage)]
+Referrals = Annotated[ReferralService, Depends(get_referrals)]
 Mailer = Annotated[ResendMailer, Depends(get_mailer)]
 
 
@@ -259,6 +265,7 @@ class UserOut(BaseModel):
     has_google: bool
     allowed_tabs: list[str] | None = None
     tab_limits: dict[str, int] = Field(default_factory=dict)
+    credits_balance: float = 0.0
     created_at: datetime
     current_session_id: str | None = None
 
@@ -267,6 +274,7 @@ class RegisterIn(BaseModel):
     username: str = Field(min_length=3, max_length=32)
     email: str = Field(max_length=320)
     password: str = Field(min_length=8, max_length=128)
+    ref_code: str | None = Field(default=None, max_length=64)
 
 
 class RegisterPendingOut(BaseModel):
@@ -350,6 +358,8 @@ class AdminUserOut(BaseModel):
     active_sessions: int
     allowed_tabs: list[str] | None = None
     tab_limits: dict[str, int] = Field(default_factory=dict)
+    credits_balance: float = 0.0
+    referred_by_user_id: str | None = None
     last_active_at: UtcDatetime | None = None
     launches_today: int = 0
     launches_7d: int = 0
@@ -498,6 +508,7 @@ def _user_out(user: UserRecord, request: Request, session_id: str | None = None)
         has_google=bool(user.google_sub),
         allowed_tabs=None if is_admin else parse_allowed_tabs(user.allowed_tabs_json),
         tab_limits={} if is_admin else parse_tab_limits(user.tab_limits_json),
+        credits_balance=round(float(user.credits_balance or 0.0), 2),
         created_at=user.created_at,
         current_session_id=session_id,
     )
@@ -709,6 +720,7 @@ async def register(
     body: RegisterIn,
     request: Request,
     auth: Auth,
+    referrals: Referrals,
     mailer: Mailer,
     settings: Annotated[Settings, Depends(get_settings_dep)],
 ) -> RegisterPendingOut:
@@ -722,6 +734,8 @@ async def register(
         password=body.password,
         ip_address=_client_ip(request),
     )
+    if body.ref_code:
+        await referrals.apply_ref_on_signup(user.id, body.ref_code)
     frontend = _frontend_base(request, settings)
     verify_url = f"{frontend}/verify-email?{urlencode({'token': verify_token})}"
     await mailer.send_email_verification(user.email, verify_url, code)
@@ -1023,6 +1037,7 @@ async def google_start(
     settings: Annotated[Settings, Depends(get_settings_dep)],
     next: str = "/",
     intent: Literal["login", "link"] = "login",
+    ref: str | None = None,
 ) -> RedirectResponse:
     host_hdr = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
     qs = f"?{request.url.query}" if request.url.query else ""
@@ -1068,6 +1083,7 @@ async def google_start(
             "next": safe_next,
             "frontend": frontend,
             "link_user_id": link_user_id,
+            "ref": (ref or "").strip()[:64] or None,
             "iat": int(time.time()),
         },
         request.app.state.oauth_secret,
@@ -1099,6 +1115,7 @@ async def google_start(
 async def google_callback(
     request: Request,
     auth: Auth,
+    referrals: Referrals,
     settings: Annotated[Settings, Depends(get_settings_dep)],
     code: str | None = None,
     state: str | None = None,
@@ -1137,7 +1154,7 @@ async def google_callback(
             resp.delete_cookie(OAUTH_COOKIE, path="/api/auth/google")
             return resp
 
-        _, _, raw_token = await auth.login_or_register_google(
+        user, _, raw_token = await auth.login_or_register_google(
             google_sub=sub,
             email=email,
             email_verified=verified,
@@ -1146,6 +1163,8 @@ async def google_callback(
             ip_address=_client_ip(request),
             user_agent=request.headers.get("user-agent"),
         )
+        if stored.get("ref"):
+            await referrals.apply_ref_on_signup(user.id, str(stored["ref"]), only_if_recent=True)
     except AuthError as e:
         return _fail(str(e))
     except Exception:
@@ -1188,6 +1207,8 @@ def _admin_user_out(
         active_sessions=active_sessions,
         allowed_tabs=None if is_admin else parse_allowed_tabs(u.allowed_tabs_json),
         tab_limits={} if is_admin else parse_tab_limits(u.tab_limits_json),
+        credits_balance=round(float(u.credits_balance or 0.0), 2),
+        referred_by_user_id=u.referred_by_user_id,
         last_active_at=info.get("last_active_at"),
         launches_today=int(info.get("launches_today", 0)),
         launches_7d=int(info.get("launches_7d", 0)),
@@ -1270,3 +1291,220 @@ async def admin_patch_user(
     active_sessions = next((r["active_sessions"] for r in rows if r["user"].id == user.id), 0)
     summaries = await usage.user_activity_summaries()
     return _admin_user_out(user, active_sessions, summaries.get(user.id), request)
+
+
+# ---------------------------------------------------------------------------
+# Referrals, invite links, and token balance
+# ---------------------------------------------------------------------------
+
+
+class ReferralEarningOut(BaseModel):
+    id: str
+    link_id: str | None = None
+    referrer_id: str
+    referrer_username: str
+    referred_id: str
+    referred_username: str
+    base_amount: float
+    commission_pct: int
+    tokens_awarded: float
+    reason: str = ""
+    created_at: UtcDatetime
+
+
+class MyReferralOut(BaseModel):
+    code: str
+    url: str
+    commission_pct: int = DEFAULT_COMMISSION_PCT
+    signup_bonus: float = 0.0
+    enabled: bool = True
+    invited_count: int = 0
+    total_earned: float = 0.0
+    credits_balance: float = 0.0
+    earnings: list[ReferralEarningOut] = Field(default_factory=list)
+
+
+class ReferralLinkOut(BaseModel):
+    id: str
+    code: str
+    url: str
+    label: str
+    owner_user_id: str | None = None
+    owner_username: str | None = None
+    owner_email: str | None = None
+    commission_pct: int = DEFAULT_COMMISSION_PCT
+    signup_bonus: float = 0.0
+    allowed_tabs: list[str] | None = None
+    max_uses: int | None = None
+    uses_count: int = 0
+    total_earned: float = 0.0
+    enabled: bool = True
+    created_at: UtcDatetime
+
+
+class AdminReferralsStatsOut(BaseModel):
+    total_links: int
+    active_links: int
+    total_invited: int
+    total_tokens_awarded: float
+    default_commission_pct: int = DEFAULT_COMMISSION_PCT
+
+
+class AdminReferralsOverviewOut(BaseModel):
+    stats: AdminReferralsStatsOut
+    links: list[ReferralLinkOut]
+    earnings: list[ReferralEarningOut]
+
+
+class AdminReferralCreateIn(BaseModel):
+    label: str = Field(default="", max_length=120)
+    code: str | None = Field(default=None, max_length=40)
+    owner_user_id: str | None = Field(default=None, max_length=64)
+    commission_pct: int = Field(default=DEFAULT_COMMISSION_PCT, ge=0, le=100)
+    signup_bonus: float = Field(default=0.0, ge=0.0, le=1_000_000.0)
+    allowed_tabs: list[str] | None = None
+    max_uses: int | None = Field(default=None, ge=1, le=1_000_000)
+    enabled: bool = True
+
+
+class AdminReferralPatchIn(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+    owner_user_id: str | None = Field(default=None, max_length=64)
+    commission_pct: int | None = Field(default=None, ge=0, le=100)
+    signup_bonus: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
+    allowed_tabs: list[str] | None = None
+    max_uses: int | None = Field(default=None, ge=1, le=1_000_000)
+    enabled: bool | None = None
+
+
+class AdminCreditGrantIn(BaseModel):
+    amount: float = Field(ge=-1_000_000.0, le=1_000_000.0)
+    reason: str = Field(default="", max_length=200)
+    trigger_referral: bool = True
+
+
+class ReferralAwardInfoOut(BaseModel):
+    referrer_id: str
+    referrer_username: str
+    tokens_awarded: float
+    commission_pct: int
+
+
+class AdminCreditGrantOut(BaseModel):
+    user_id: str
+    credits_balance: float
+    referral_awarded: ReferralAwardInfoOut | None = None
+
+
+def _ref_url(frontend: str, code: str) -> str:
+    return f"{frontend.rstrip('/')}/register?ref={code}"
+
+
+@auth_router.get("/referral")
+async def my_referral(
+    principal: LoggedUser,
+    request: Request,
+    referrals: Referrals,
+    settings: Annotated[Settings, Depends(get_settings_dep)],
+) -> MyReferralOut:
+    assert principal.user is not None
+    summary = await referrals.get_my_summary(principal.user.id)
+    frontend = _frontend_base(request, settings)
+    return MyReferralOut(
+        **summary,
+        url=_ref_url(frontend, summary["code"]),
+    )
+
+
+@admin_router.get("/referrals")
+async def admin_list_referrals(
+    _admin: AdminCaller,
+    request: Request,
+    referrals: Referrals,
+    settings: Annotated[Settings, Depends(get_settings_dep)],
+) -> AdminReferralsOverviewOut:
+    data = await referrals.admin_overview()
+    frontend = _frontend_base(request, settings)
+    return AdminReferralsOverviewOut(
+        stats=AdminReferralsStatsOut(**data["stats"]),
+        links=[ReferralLinkOut(**item, url=_ref_url(frontend, item["code"])) for item in data["links"]],
+        earnings=[ReferralEarningOut(**item) for item in data["earnings"]],
+    )
+
+
+@admin_router.post("/referrals", status_code=201)
+async def admin_create_referral(
+    body: AdminReferralCreateIn,
+    _admin: AdminCaller,
+    request: Request,
+    referrals: Referrals,
+    settings: Annotated[Settings, Depends(get_settings_dep)],
+) -> ReferralLinkOut:
+    item = await referrals.create_link(
+        label=body.label,
+        code=body.code,
+        owner_user_id=body.owner_user_id,
+        commission_pct=body.commission_pct,
+        signup_bonus=body.signup_bonus,
+        allowed_tabs=body.allowed_tabs,
+        max_uses=body.max_uses,
+        enabled=body.enabled,
+    )
+    frontend = _frontend_base(request, settings)
+    return ReferralLinkOut(**item, url=_ref_url(frontend, item["code"]))
+
+
+@admin_router.patch("/referrals/{link_id}")
+async def admin_patch_referral(
+    link_id: str,
+    body: AdminReferralPatchIn,
+    _admin: AdminCaller,
+    request: Request,
+    referrals: Referrals,
+    settings: Annotated[Settings, Depends(get_settings_dep)],
+) -> ReferralLinkOut:
+    fields = body.model_fields_set
+    item = await referrals.update_link(
+        link_id,
+        label=body.label,
+        owner_user_id=body.owner_user_id,
+        update_owner="owner_user_id" in fields,
+        commission_pct=body.commission_pct,
+        signup_bonus=body.signup_bonus,
+        allowed_tabs=body.allowed_tabs,
+        update_allowed_tabs="allowed_tabs" in fields,
+        max_uses=body.max_uses,
+        update_max_uses="max_uses" in fields,
+        enabled=body.enabled,
+    )
+    frontend = _frontend_base(request, settings)
+    return ReferralLinkOut(**item, url=_ref_url(frontend, item["code"]))
+
+
+@admin_router.delete("/referrals/{link_id}", status_code=204)
+async def admin_delete_referral(
+    link_id: str,
+    _admin: AdminCaller,
+    referrals: Referrals,
+) -> None:
+    await referrals.delete_link(link_id)
+
+
+@admin_router.post("/users/{user_id}/credits")
+async def admin_grant_user_credits(
+    user_id: str,
+    body: AdminCreditGrantIn,
+    _admin: AdminCaller,
+    referrals: Referrals,
+) -> AdminCreditGrantOut:
+    res = await referrals.credit_user(
+        user_id=user_id,
+        amount=body.amount,
+        reason=body.reason,
+        trigger_referral=body.trigger_referral,
+    )
+    return AdminCreditGrantOut(
+        user_id=res["user_id"],
+        credits_balance=res["credits_balance"],
+        referral_awarded=ReferralAwardInfoOut(**res["referral_awarded"]) if res["referral_awarded"] else None,
+    )
