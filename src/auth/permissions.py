@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import posixpath
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 if TYPE_CHECKING:
     from src.auth.service import UserRecord
@@ -146,11 +148,29 @@ def serialize_tab_limits(limits: dict[str, int] | None) -> str | None:
     return json.dumps(cleaned, separators=(",", ":"), sort_keys=True)
 
 
+_ABSOLUTE_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
 def _normalize_path(raw_uri: str) -> str:
-    path = urlparse(raw_uri or "/").path or "/"
+    """The path the way the upstream routes it. Caddy matches a route by the decoded path and passes the raw one both
+    to `forward_auth` (`X-Forwarded-Uri`) and to the module, where uvicorn percent-decodes it before routing: an
+    encoded letter (`/api/%79outube/channels`) used to fall out of every rule here (policy «ignore» — no tab, no
+    admin-only, no usage) and still reach the module (10.12). So: the request target split by hand (it is not a URL —
+    `//api/jobs` must not lose its first segment as a host), decoded once like uvicorn, backslashes as slashes,
+    doubled slashes and dot segments folded like Caddy's matcher does."""
+    target = (raw_uri or "/").split("#", 1)[0].split("?", 1)[0]
+    if _ABSOLUTE_URL.match(target):  # an absolute URL (direct calls pass `request.url.path`, proxies may not)
+        target = urlparse(target).path
+    path = unquote(target or "/").replace("\\", "/")
+    if not path.startswith("/"):
+        path = "/" + path
+    if "//" in path or "/." in path:
+        path = posixpath.normpath(path)
+        if path.startswith("//"):  # normpath keeps exactly two leading slashes
+            path = path[1:]
     if len(path) > 1:
         path = path.rstrip("/")
-    return path
+    return path or "/"
 
 
 # «Озвучка», которая нужна вкладке «Ролики» (шаг «Озвучка» мастера): без задач озвучки и проектов

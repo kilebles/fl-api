@@ -55,6 +55,12 @@ def test_tab_permissions_acl_direct_and_gateway(tmp_path: Path):
             "/api/montage/edits",
             "/api/limits/status",
             "/api/jobs",
+            # the same routes with an encoded letter or a doubled slash: Caddy and the module still serve them (10.12)
+            "/api/%79outube/uploads",
+            "/api/%66ootage/projects",
+            "/api/%6Aobs",
+            "//api/jobs",
+            "/api/%6Cimits/status",
         ):
             res = bob_c.get("/api/auth/verify", headers={"X-Forwarded-Uri": blocked_uri})
             assert res.status_code == 403, f"expected 403 for {blocked_uri}, got {res.status_code}"
@@ -313,3 +319,29 @@ def test_montage_infographics_count_in_the_edit_tab():
     assert set(info.required_any) == {"graphics", "edit"}
     cards = classify_request("POST", "/api/infographics/runs")
     assert (cards.tab, cards.kind, cards.action) == ("graphics", "launch", "Карточки")
+
+
+def test_classify_request_sees_through_encoded_paths():
+    """An encoded or padded path must get the policy of the route the module will actually serve (10.12: Caddy matches
+    the decoded path, the module decodes it too — `/api/%79outube/channels` was «ignore» and passed for anyone)."""
+    from src.auth.permissions import classify_request
+
+    plain = classify_request("GET", "/api/youtube/channels")
+    assert plain.admin_only and plain.required_any == ("videos",)
+    for uri in ("/api/%79outube/channels", "/api/youtube/%63hannels", "//api/youtube/channels", "/api//youtube/channels",
+                "/api/./youtube/channels", "/api/reels/../youtube/channels", "/api/youtube/channels/",
+                "/api%2Fyoutube/channels", "/api\\youtube/channels", "/api/%79outube/channels?x=1#frag"):
+        got = classify_request("GET", uri)
+        assert (got.kind, got.required_any, got.admin_only) == (plain.kind, plain.required_any, plain.admin_only), uri
+
+    assert classify_request("GET", "/api/%6Aobs").required_any == ("generations",)
+    assert classify_request("GET", "/api/%76oice/jobs").required_any == ("voice",)
+    assert classify_request("PUT", "/api/reels/queue/%6Cimits").admin_only
+    assert classify_request("GET", "/api/%6Cimits/quotas").admin_only
+    assert classify_request("POST", "/api/%72eels").kind == classify_request("POST", "/api/reels").kind == "launch"
+    # a query that only looks like a path, and an absolute URL, are still read right
+    assert classify_request("GET", "/api/auth/session?next=/api/youtube/channels").kind == "ignore"
+    assert classify_request("GET", "https://motionpr.org/api/jobs?limit=5").required_any == ("generations",)
+    # decoded once, like the upstream: a doubly encoded letter stays encoded there and matches no route
+    assert classify_request("GET", "/api/%2579outube/channels").kind == "ignore"
+
