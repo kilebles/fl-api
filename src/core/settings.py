@@ -90,7 +90,23 @@ class Settings(BaseSettings):
     first_user_admin: bool = Field(default=True, description="Grant admin role to the first registered user and claim legacy unowned rows")
     default_user_tabs: Annotated[list[str], NoDecode] = Field(
         default=[], description="Tabs a newly registered non-admin user gets (e.g. videos,edit for clients); empty — all tabs")
+    default_user_tab_limits: Annotated[dict[str, int], NoDecode] = Field(
+        default={}, description="Daily launch limits a newly registered non-admin user gets (e.g. videos=5); empty — none")
     cors_origins: Annotated[list[str], NoDecode] = Field(default=["http://localhost:3000", "http://127.0.0.1:3000"], description="Origins of the web frontend")
+
+    @field_validator("default_user_tab_limits", mode="before")
+    @classmethod
+    def _parse_tab_limits(cls, value: Any) -> dict[str, int]:
+        """`videos=5,edit=10` or JSON `{"videos": 5}` → `{tab: limit}`."""
+        if not value:
+            return {}
+        if isinstance(value, str):
+            raw = value.strip()
+            if raw.startswith("{"):
+                value = json.loads(raw)
+            else:
+                value = dict(part.split("=", 1) for part in raw.split(",") if "=" in part)
+        return {str(k).strip(): int(str(v).strip()) for k, v in dict(value).items() if str(k).strip() and int(str(v).strip()) > 0}
 
     @field_validator("accounts_enabled", "video_first_accounts", "admin_emails", "cors_origins", "image_model_names", "default_user_tabs", mode="before")
     @classmethod

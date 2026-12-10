@@ -205,9 +205,15 @@ def test_daily_limits_usage_tracking_and_admin_bypass(tmp_path: Path):
             )
             assert r.status_code == 200
 
-        blocked = worker_c.get(
+        # «Продолжить» у своего ролика — не новое видео: лимит не тратит и не упирается в него
+        resumed = worker_c.get(
             "/api/auth/verify",
             headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/reels/r1/resume"},
+        )
+        assert resumed.status_code == 200
+        blocked = worker_c.get(
+            "/api/auth/verify",
+            headers={"X-Forwarded-Method": "POST", "X-Forwarded-Uri": "/api/reels"},
         )
         assert blocked.status_code == 429
         assert "лимит" in blocked.json()["detail"].lower()
@@ -230,7 +236,7 @@ def test_daily_limits_usage_tracking_and_admin_bypass(tmp_path: Path):
         body = report.json()
         assert body["totals"]["active_users"] >= 1
         assert body["totals"]["launches"] == 3  # 2 videos + 1 generations
-        assert body["totals"]["mutations"] == 2  # 1 PUT reels queue + 1 POST projects
+        assert body["totals"]["mutations"] == 3  # 1 PUT reels queue + 1 POST resume + 1 POST projects
         assert body["totals"]["limit_hits"] == 1
         assert body["totals"]["requests"] >= 6  # includes buffered GET /api/reels + mutations + launches
 
@@ -278,12 +284,15 @@ def test_new_clients_get_default_tabs_and_gateway_marks_team(tmp_path: Path):
     from src.auth.service import verify_oauth_state
 
     mailer, outbox = _mailer()
-    app = create_app(_settings(tmp_path, default_user_tabs=["videos", "edit"], auth_secret="s3cret"), mailer=mailer)
+    app = create_app(_settings(tmp_path, default_user_tabs=["videos", "edit"], default_user_tab_limits="videos=5",
+                               auth_secret="s3cret"), mailer=mailer)
     with TestClient(app) as admin_c, TestClient(app) as cli_c:
         admin = _register_and_verify(admin_c, outbox, username="root_admin", email="admin@example.com", password="admin-password-1")
         cli = _register_and_verify(cli_c, outbox, username="client_one", email="c@example.com", password="client-password-1")
         assert admin["role"] == "admin" and admin["allowed_tabs"] is None
         assert cli["role"] == "user" and cli["allowed_tabs"] == ["videos", "edit"]
+        # DEFAULT_USER_TAB_LIMITS=videos=5 — новый клиент получает дневной лимит, админ — нет
+        assert cli["tab_limits"] == {"videos": 5} and admin["tab_limits"] == {}
 
         def gw(c: TestClient) -> dict:
             r = c.get("/api/auth/verify", headers={"X-Forwarded-Method": "GET", "X-Forwarded-Uri": "/api/reels"})

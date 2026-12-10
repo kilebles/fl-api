@@ -241,9 +241,9 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         return RoutePolicy(admin_only=True, tab="videos", kind="mutation", action="Очередь роликов")
 
     if path == "/api/reels" or path.startswith("/api/reels/"):
-        if m == "POST" and not _is_cancel_or_stop(path) and "/queue/" not in path:
-            action = "Новый ролик" if path == "/api/reels" else "Запуск/рендер ролика"
-            return RoutePolicy(required_any=("videos",), tab="videos", kind="launch", action=action)
+        if m == "POST" and path == "/api/reels":
+            # дневной лимит «Видео с нуля» — число новых видео; «Продолжить», дорожки и названия его не тратят
+            return RoutePolicy(required_any=("videos",), tab="videos", kind="launch", action="Новый ролик")
         return RoutePolicy(
             required_any=("videos",),
             tab="videos",
