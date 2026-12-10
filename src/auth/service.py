@@ -306,10 +306,13 @@ class AuthService:
         first_user_admin: bool = True,
         email_cooldown_seconds: int = 45,
         default_tabs: list[str] | None = None,
+        default_tab_limits: dict[str, int] | None = None,
     ) -> None:
         self._session = db.session
         # вкладки нового пользователя (клиента): на продаже — «Ролики» и «Монтаж»; пусто — все
         self._default_tabs = [t.strip() for t in (default_tabs or []) if t and t.strip()]
+        # дневные лимиты нового клиента (10.12, Данил: «5 видео в день»); пусто — без лимитов
+        self._default_tab_limits = dict(default_tab_limits or {})
         self._lifetime = timedelta(days=max(session_days, 1))
         self._admin_emails = {e.strip().lower() for e in (admin_emails or []) if e.strip()}
         self._first_user_admin = first_user_admin
@@ -1343,6 +1346,10 @@ class AuthService:
             from src.auth.permissions import serialize_allowed_tabs
 
             user.allowed_tabs_json = serialize_allowed_tabs(self._default_tabs)
+        if user.role != "admin" and user.tab_limits_json is None and self._default_tab_limits:
+            from src.auth.permissions import serialize_tab_limits
+
+            user.tab_limits_json = serialize_tab_limits(self._default_tab_limits)
 
     async def _generate_unique_username(self, session: Any, seed: str) -> str:
         raw = re.sub(r"[^a-z0-9._-]", "", seed.lower()).strip("._-")

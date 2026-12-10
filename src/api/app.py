@@ -80,6 +80,7 @@ def create_app(
             admin_emails=settings.admin_emails,
             first_user_admin=settings.first_user_admin,
             default_tabs=settings.default_user_tabs,
+            default_tab_limits=settings.default_user_tab_limits,
         )
         usage = UsageTracker(db)
         queue = JobQueue(runner or JobRunner(settings, accounts), JobRepository(db), store, settings.work_dir)
