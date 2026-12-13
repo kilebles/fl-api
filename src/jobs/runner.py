@@ -17,7 +17,7 @@ from src.engine.chain import run_chain
 from src.engine.scheduler import BatchOptions, BatchScheduler, scaled_poll_pause
 from src.engine.session import FATAL_ERRORS, AccountSession
 from src.jobs.models import JobProgress, JobSpec, JobState
-from src.jobs.modes import MODES, Strategy
+from src.jobs.modes import MODES, Strategy, current_video_model
 from src.jobs.storage import JobOutput
 
 MAX_COOLDOWN_WAIT = 3600.0
@@ -94,10 +94,10 @@ class JobRunner:
         output = output or JobOutput(spec)
         output.directory.mkdir(parents=True, exist_ok=True)
         mode = MODES[spec.mode]
-        model_key = spec.video_model_key or mode.video_model(
+        model_key = current_video_model(spec.video_model_key or mode.video_model(
             self._settings, spec.duration, has_end_image=spec.end_image is not None
-        )
-        frame_model_key = mode.frame_video_model(self._settings, spec.duration)
+        ))
+        frame_model_key = current_video_model(mode.frame_video_model(self._settings, spec.duration))
         sessions = self._make_sessions(accounts, Strategy.SEQUENTIAL if mode.chain else spec.strategy)
         pass_num = 0
 

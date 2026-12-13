@@ -9,7 +9,7 @@ from src.core.settings import Settings
 from src.engine import scheduler
 from src.jobs.excel import load_rows
 from src.jobs.models import JobRequest, JobRow, JobSpec, JobState, JobStatus
-from src.jobs.modes import Mode
+from src.jobs.modes import MODES, Mode, current_video_model
 from src.jobs.runner import JobRunner
 from src.jobs.storage import JobOutput
 from src.storage.objects import LocalObjectStore
@@ -94,7 +94,7 @@ async def test_runner_completes_and_resumes(tmp_path: Path, monkeypatch):
 
     state, progress, _ = await runner.run(spec)
     assert state is JobState.DONE and progress.videos_done == 3 and progress.remaining == 0
-    assert set(session.model_keys) == {"abra_t2v_10s"}
+    assert set(session.model_keys) == {"macaron_cookie_t2v_10s"}
 
     state, progress, _ = await runner.run(spec)
     assert state is JobState.DONE and progress.pass_num == 0
@@ -145,7 +145,7 @@ async def test_f2v_chain_feeds_last_good_frame(tmp_path: Path, monkeypatch):
     assert state is JobState.DONE and progress.videos_done == 2 and progress.skipped == 1
     assert session.sources[0] is None
     assert session.sources[1] == tmp_path / "out" / "frames" / "c0.jpg"
-    assert session.model_keys[0] == "abra_t2v_10s" and session.model_keys[1] is None
+    assert session.model_keys[0] == "macaron_cookie_t2v_10s" and session.model_keys[1] is None
 
 
 async def _queue(tmp_path: Path, runner: JobRunner):
@@ -975,3 +975,27 @@ async def test_queue_at_keeps_one_reels_chunks_together(tmp_path: Path, monkeypa
     meta = json.loads((await store.get_bytes(f"jobs/{a_fallback.id}/meta.json")).decode("utf-8"))
     assert meta["queue_at"].startswith(reel_a.replace(tzinfo=None).isoformat()[:19])
     await repo.close()
+
+
+def test_flash_modes_use_omni_1_2_and_old_keys_are_mapped():
+    settings = Settings(_env_file=None)
+    assert MODES[Mode.FLASH_I2V].video_model(settings, 10) == "macaron_cookie_r2v_10s"
+    assert MODES[Mode.FLASH_T2V].video_model(settings, 4) == "macaron_cookie_t2v_4s"
+    assert MODES[Mode.F2V].frame_video_model(settings, 10) == "macaron_cookie_i2v_10s"
+    # a key stored in an old job (or sent by a client) is swapped for the successor
+    assert current_video_model("abra_r2v_10s") == "macaron_cookie_r2v_10s"
+    assert current_video_model("veo_3_1_r2v_lite_low_priority") == "veo_3_1_r2v_lite_low_priority"
+    assert current_video_model(None) is None
+
+
+async def test_retired_video_model_fails_the_job_without_skipping_rows(tmp_path: Path, monkeypatch):
+    session = FakeSession("a", tmp_path / "tmp", retired_model=True)
+    runner = _runner_with(tmp_path, monkeypatch, [session])
+    spec = JobSpec(mode=Mode.FLASH_T2V, rows=[JobRow(name=str(i), prompt=f"p{i}") for i in range(3)],
+                   output_dir=tmp_path / "out")
+
+    state, progress, message = await runner.run(spec)
+
+    assert state is JobState.FAILED and progress.skipped == 0
+    assert "DEPRECATED_MODEL_KEY" in (message or "")
+    assert not list((tmp_path / "out").glob("*.skip"))

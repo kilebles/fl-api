@@ -40,6 +40,15 @@ class VideoAccessDeniedError(Exception):
     """
 
 
+class VideoModelRetiredError(Exception):
+    """Flow answered 400 DEPRECATED_MODEL_KEY: Google retired the video model the job asks for.
+
+    No row, account or proxy can fix it — every video would fail the same way, so the job stops with
+    this message instead of marking all its rows skipped (11.12.2026: Omni 1.1 Flash `abra_r2v_10s`,
+    480 of 480 videos of «battle eng 29-2 (flash)» skipped). Put the new key into `modes.py` / `.env`.
+    """
+
+
 class RecaptchaInterfaceError(Exception):
     """grecaptcha.enterprise.execute is missing, or the page wrapped it and the original was not captured.
 
