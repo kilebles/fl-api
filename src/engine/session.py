@@ -23,6 +23,7 @@ from src.core.errors import (
     RateLimitError,
     RecaptchaInterfaceError,
     VideoAccessDeniedError,
+    VideoModelRetiredError,
 )
 from src.core.settings import Settings
 from src.dolphin import cooldowns
@@ -31,7 +32,14 @@ from src.dolphin.manager import DolphinAntyManager
 from src.flow.browser.recaptcha import RecaptchaTokenProducer
 from src.flow.credentials import CredentialsService
 from src.flow.downloader import VideoDownloaderService
-from src.flow.http import MODEL_ACCESS_DENIED, QUOTA_REACHED, TOO_MUCH_TRAFFIC, USER_QUOTA_REACHED, error_reason
+from src.flow.http import (
+    DEPRECATED_MODEL_KEY,
+    MODEL_ACCESS_DENIED,
+    QUOTA_REACHED,
+    TOO_MUCH_TRAFFIC,
+    USER_QUOTA_REACHED,
+    error_reason,
+)
 from src.flow.image import ImageGenerationService
 from src.flow.polling import PollingService
 from src.flow.video import VideoGenerationService
@@ -59,7 +67,9 @@ START_RETRY_DELAYS = (30.0, 60.0, 120.0)
 DAILY_QUOTA_COOLDOWN_MAX = 4 * 3600.0
 
 # Errors that no retry or rotation can fix: the whole job stops.
-FATAL_ERRORS: tuple[type[BaseException], ...] = (DiskFullError, RecaptchaInterfaceError, DolphinNotRunningError)
+FATAL_ERRORS: tuple[type[BaseException], ...] = (
+    DiskFullError, RecaptchaInterfaceError, DolphinNotRunningError, VideoModelRetiredError,
+)
 
 _background_tasks: set[asyncio.Task] = set()
 
@@ -649,6 +659,17 @@ class AccountSession:
             self._resume_at = asyncio.get_running_loop().time() + pause
             logger.warning(f"[{index}] HTTP 429, all requests of {account.name} paused for {pause:.0f}s")
             return 0.0
+
+        if status == 400 and reason == DEPRECATED_MODEL_KEY:
+            if kind == "image":
+                return self._switch_or_raise_image_quota(index, account, image_model, e, "model retired (DEPRECATED_MODEL_KEY)")
+            logger.bind(event_type="model_retired", account=account.name).error(
+                f"[{index}] HTTP 400 DEPRECATED_MODEL_KEY on {label} — Google retired this video model, stopping the job"
+            )
+            raise VideoModelRetiredError(
+                f"Google retired the video model (400 DEPRECATED_MODEL_KEY on {label}) — rows are not skipped; "
+                "set the new model key and retry"
+            ) from e
 
         if status == 400:
             logger.bind(event_type="filtered", account=account.name).warning(f"[{index}] HTTP 400 ({reason}) — skipping {label}")

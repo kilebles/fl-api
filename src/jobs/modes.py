@@ -28,11 +28,26 @@ START_FRAME_MODELS: frozenset[str] = frozenset({
     "veo_3_1_i2v_s_lite_4s",
     "veo_3_1_i2v_s_lite_6s",
     "veo_3_1_i2v_lite",
-    "abra_i2v_4s",
-    "abra_i2v_6s",
-    "abra_i2v_8s",
-    "abra_i2v_10s",
+    "macaron_cookie_i2v_4s",
+    "macaron_cookie_i2v_6s",
+    "macaron_cookie_i2v_8s",
+    "macaron_cookie_i2v_10s",
 })
+
+
+# Flow's codenames of retired video models → their successor (same mode and length suffix): Omni 1.1 Flash (`abra_*`)
+# answers 400 DEPRECATED_MODEL_KEY since ~05.12.2026, Omni 1.2 Flash is `macaron_cookie_*` (seen in Flow 13.12).
+RETIRED_VIDEO_MODEL_PREFIXES: dict[str, str] = {"abra_": "macaron_cookie_"}
+
+
+def current_video_model(model_key: str | None) -> str | None:
+    """`model_key` with a retired codename swapped for its successor (keys stored in old jobs or sent by clients)."""
+    if not model_key:
+        return model_key
+    for old, new in RETIRED_VIDEO_MODEL_PREFIXES.items():
+        if model_key.startswith(old):
+            return new + model_key[len(old):]
+    return model_key
 
 
 def is_start_frame_model(model_key: str | None) -> bool:
@@ -42,7 +57,7 @@ def is_start_frame_model(model_key: str | None) -> bool:
     return (
         model_key in START_FRAME_MODELS
         or "_i2v_s_" in model_key
-        or model_key.startswith("abra_i2v_")
+        or model_key.startswith("macaron_cookie_i2v_")
     )
 
 
@@ -139,31 +154,31 @@ _VEO_INTERPOLATION_BY_DURATION = {
 }
 
 _FLASH_T2V_BY_DURATION = {
-    4: "abra_t2v_4s",
-    6: "abra_t2v_6s",
-    8: "abra_t2v_8s",
-    10: "abra_t2v_10s",
+    4: "macaron_cookie_t2v_4s",
+    6: "macaron_cookie_t2v_6s",
+    8: "macaron_cookie_t2v_8s",
+    10: "macaron_cookie_t2v_10s",
 }
 
 _FLASH_I2V_BY_DURATION = {
-    4: "abra_r2v_4s",
-    6: "abra_r2v_6s",
-    8: "abra_r2v_8s",
-    10: "abra_r2v_10s",
+    4: "macaron_cookie_r2v_4s",
+    6: "macaron_cookie_r2v_6s",
+    8: "macaron_cookie_r2v_8s",
+    10: "macaron_cookie_r2v_10s",
 }
 
 _F2V_FIRST_BY_DURATION = {
     4: "veo_3_1_t2v_lite_4s_low_priority",
     6: "veo_3_1_t2v_lite_6s_low_priority",
     8: "veo_3_1_t2v_lite_low_priority",
-    10: "abra_t2v_10s",
+    10: "macaron_cookie_t2v_10s",
 }
 
 _F2V_FRAME_BY_DURATION = {
     4: "veo_3_1_i2v_s_lite_4s_low_priority",
     6: "veo_3_1_i2v_s_lite_6s_low_priority",
     8: "veo_3_1_i2v_lite_low_priority",
-    10: "abra_i2v_10s",
+    10: "macaron_cookie_i2v_10s",
 }
 
 

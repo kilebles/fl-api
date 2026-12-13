@@ -8,6 +8,7 @@ from src.core.errors import (
     ImageQuotaError,
     InputImageRejectedError,
     VideoAccessDeniedError,
+    VideoModelRetiredError,
 )
 from src.engine.session import SubmittedVideo
 
@@ -22,8 +23,10 @@ class FakeSession:
         filtered: set[str] | None = None,
         image_quota_after: int | None = None,
         ip_rejections: dict[str, int] | None = None,
+        retired_model: bool = False,
     ) -> None:
         self.name = name
+        self._retired_model = retired_model
         self._ip_rejections = dict(ip_rejections or {})
         self.can_rotate = False
         self.account_count = 1
@@ -101,6 +104,8 @@ class FakeSession:
         await asyncio.sleep(0)
         if not self._videos:
             raise VideoAccessDeniedError(self.name)
+        if self._retired_model:
+            raise VideoModelRetiredError(f"400 DEPRECATED_MODEL_KEY: {model_key}")
         if prompt in self._filtered:
             raise GenerationFilteredError(f"filtered: {prompt}")
         self.model_keys.append(model_key)

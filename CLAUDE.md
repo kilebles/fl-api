@@ -84,11 +84,11 @@ POST /api/jobs (JobRequest) → jobs table (queued) → JobQueue worker:
 | Mode | Rows | Result | Video model |
 |---|---|---|---|
 | `t2v` | prompt | mp4 | `VIDEO_MODEL_KEY` |
-| `flash_t2v` | prompt | mp4 | `FLASH_T2V_MODEL_KEY` (abra_t2v_10s) |
+| `flash_t2v` | prompt | mp4 | `FLASH_T2V_MODEL_KEY` (macaron_cookie_t2v_10s — Omni 1.2 Flash) |
 | `img` | image_prompt | jpg | — (`IMAGE_MODEL_NAME`) |
 | `i2v` | prompt + image_prompt, or `static_image` (+ optional `end_image`) for all rows | jpg + mp4 | `I2V_MODEL_KEY` (`INTERPOLATION_MODEL_KEY` when `end_image` is set) |
 | `fl2v` | prompt + `static_image` (start) + `end_image` (end) | mp4 | `INTERPOLATION_MODEL_KEY` |
-| `flash_i2v` | prompt + image_prompt | jpg + mp4 | `FLASH_I2V_MODEL_KEY` (abra_r2v_10s) |
+| `flash_i2v` | prompt + image_prompt | jpg + mp4 | `FLASH_I2V_MODEL_KEY` (macaron_cookie_r2v_10s — Omni 1.2 Flash, Flow «Ingredients») |
 | `i2i2v` | prompt + image_prompt + `avatar` (uploaded once per project, passed as `imageInputs`) | jpg + mp4 | `I2V_MODEL_KEY` |
 | `f2v` | prompt, in order; clip N starts from the last frame of the last good clip | mp4 (+ frames/) | first clip `FLASH_T2V_MODEL_KEY`, then `F2V_MODEL_KEY` |
 
@@ -97,7 +97,12 @@ POST /api/jobs (JobRequest) → jobs table (queued) → JobQueue worker:
 - **401**: re-sign-in to labs.google once, then rotate.
 - **403**: pause 7–14s, then 30–60s; 3rd in a row → rotate; 2 such rotations on the same proxy → account cooldown (5m doubling, max 2h). `PUBLIC_ERROR_MODEL_ACCESS_DENIED` = plan lacks the model: pauses only videos (`mark_video_denied`, 30m doubling) or only images; no rotation.
 - **429**: `PER_MODEL_DAILY_QUOTA_REACHED` → video: account cooldown (max 4h) + rotation; image: image-only cooldown (`ImageQuotaError`), the account keeps making videos. `TOO_MUCH_TRAFFIC` → pause 2/5/10 min, no rotation. Others → 7/30/90s pause, 4th in a row rotates.
-- **400**: permanent skip (`.skip`).
+- **400**: permanent skip (`.skip`). `DEPRECATED_MODEL_KEY` is not a row problem — Google retired the model: a video
+  raises `VideoModelRetiredError` (fatal, the job fails with that message, no rows skipped), an image switches to the next
+  `IMAGE_MODEL_NAMES`. Flow's codenames: Omni 1.1 Flash `abra_*` retired ~05.12.2026 (11.12 «battle eng 29-2 (flash)» —
+  480 of 480 videos skipped), Omni 1.2 Flash `macaron_cookie_{t2v,r2v,i2v}_{N}s`; `modes.current_video_model` maps
+  retired prefixes (`RETIRED_VIDEO_MODEL_PREFIXES`) in stored jobs. A new key: Flow → DevTools → Network → search the
+  responses (`batchexecute`) for the codename, e.g. `_r2v`.
 - Polling: `PUBLIC_ERROR_IP_INPUT_IMAGE` = the source image shows protected IP (logos, characters), not a proxy block → `InputImageRejectedError`: a generated image is deleted and made again once, then the row is skipped (static image: skip at once), no rotation. `IP_PROHIBITED` → rotate; server `TIMED_OUT` twice on different rows → rotate, twice on the same row → skip.
 - reCAPTCHA token timeout: wait once, then restart the browser. `RecaptchaInterfaceError`, `DiskFullError`, `DolphinNotRunningError` stop the job (`FATAL_ERRORS`).
 - Every `ROTATE_EVERY_GENERATIONS` videos the session rotates in the background.

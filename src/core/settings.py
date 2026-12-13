@@ -174,9 +174,9 @@ class Settings(BaseSettings):
     video_aspect_ratio: str = Field(default="VIDEO_ASPECT_RATIO_LANDSCAPE", description="Video aspect ratio")
     video_model_key: str = Field(default="veo_3_1_t2v_lite_low_priority", description="Text-to-video model key")
     i2v_model_key: str = Field(default="veo_3_1_r2v_lite_low_priority", description="Image-to-video model key")
-    flash_t2v_model_key: str = Field(default="abra_t2v_10s", description="Text-to-video model of the flash_t2v and f2v modes")
-    flash_i2v_model_key: str = Field(default="abra_r2v_10s", description="Image-to-video model of the flash_i2v mode")
-    f2v_model_key: str = Field(default="abra_t2v_10s", description="Frame-to-video model for f2v clips after the first one")
+    flash_t2v_model_key: str = Field(default="macaron_cookie_t2v_10s", description="Text-to-video model of the flash_t2v and f2v modes (Omni 1.2 Flash)")
+    flash_i2v_model_key: str = Field(default="macaron_cookie_r2v_10s", description="Image-to-video model of the flash_i2v mode (Omni 1.2 Flash)")
+    f2v_model_key: str = Field(default="macaron_cookie_t2v_10s", description="Frame-to-video model for f2v clips after the first one")
     interpolation_model_key: str = Field(
         default="veo_3_1_interpolation_lite_low_priority",
         description="Start+end frame interpolation model key",

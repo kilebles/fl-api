@@ -5,7 +5,13 @@ import httpx
 import pytest
 
 from src.accounts.account import AccountInfo
-from src.core.errors import ConsecutiveFailuresError, GenerationFilteredError, ImageQuotaError, RateLimitError
+from src.core.errors import (
+    ConsecutiveFailuresError,
+    GenerationFilteredError,
+    ImageQuotaError,
+    RateLimitError,
+    VideoModelRetiredError,
+)
 from src.core.settings import Settings
 from src.dolphin import cooldowns
 from src.engine import session as session_module
@@ -190,6 +196,17 @@ async def test_400_is_a_permanent_skip(tmp_path: Path):
     await session.close()
 
 
+async def test_retired_video_model_stops_the_job_instead_of_skipping(tmp_path: Path):
+    # 11.12.2026: Omni 1.1 Flash answered 400 DEPRECATED_MODEL_KEY — all 480 rows were skipped one by one
+    session, _, _ = await _session(tmp_path, 1, [_error(400, "DEPRECATED_MODEL_KEY")])
+
+    with pytest.raises(VideoModelRetiredError) as err:
+        await session.submit_video(0, "p")
+    assert not isinstance(err.value, GenerationFilteredError)
+    assert VideoModelRetiredError in session_module.FATAL_ERRORS
+    await session.close()
+
+
 async def test_image_quota_pauses_only_images(tmp_path: Path):
     session, manager, _ = await _session(tmp_path, 1, [])
     models_tried: list[str | None] = []
@@ -356,18 +373,18 @@ async def test_short_duration_i2v_routes_to_start_frame_endpoint_and_portrait_as
     assert frame_calls[0]["model_key"] == "veo_3_1_i2v_s_lite_4s_low_priority"
     assert frame_calls[0]["aspect_ratio"] == "9:16"
 
-    # Omni 1.1 Flash 4s (`abra_r2v_4s`) natively supports referenceImages (`generate_from_image`)
+    # Omni 1.2 Flash 4s (`macaron_cookie_r2v_4s`) natively supports referenceImages (`generate_from_image`)
     sub_flash = await session.submit_video(
         1,
         "smile",
         image=scene,
-        model_key="abra_r2v_4s",
+        model_key="macaron_cookie_r2v_4s",
         extra_references=[ref],
         aspect_ratio="16:9",
     )
     assert sub_flash.media_id == "v-8s"
     assert len(r2v_calls) == 1
-    assert r2v_calls[0]["model_key"] == "abra_r2v_4s"
+    assert r2v_calls[0]["model_key"] == "macaron_cookie_r2v_4s"
     assert r2v_calls[0]["extra_media_ids"] == ["up-avatar"]
     await session.close()
 
