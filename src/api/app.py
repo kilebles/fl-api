@@ -21,6 +21,7 @@ from src.api.auth import (
 from src.api.infographics import router as infographics_router
 from src.api.library import router as library_router
 from src.api.prompts import router as prompts_router
+from src.api.remake import remake_public_router, remake_router
 from src.api.routes import router
 from src.api.share import link_router, shared_router
 from src.auth.mailer import MailDeliveryError, ResendMailer
@@ -52,6 +53,7 @@ from src.projects.service import ProjectNotFoundError, ProjectService
 from src.prompts.llm import LLMClient, LLMNotConfiguredError
 from src.prompts.service import NotFoundError, PromptService
 from src.referrals.service import ReferralError, ReferralNotFoundError, ReferralService
+from src.remake.service import RemakeError, RemakeNotFoundError, RemakeService
 from src.storage.objects import LocalObjectStore, ObjectStore, make_object_store
 
 
@@ -97,6 +99,7 @@ def create_app(
         app.state.auth = auth
         app.state.usage = usage
         app.state.referrals = ReferralService(db)
+        app.state.remake = remake = RemakeService(db, store, settings)
         app.state.mailer = mailer or ResendMailer(settings.resend_api_key, settings.resend_from)
         app.state.accounts = accounts
         app.state.objects = store
@@ -110,10 +113,12 @@ def create_app(
         await queue.start(background_sync=True)
         await prompts.start()
         await infographics.start()
+        await remake.start()
         try:
             async with mcp_lifespan(app, settings):
                 yield
         finally:
+            await remake.stop()
             await infographics.stop()
             await prompts.stop()
             await queue.stop()
@@ -141,6 +146,8 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(remake_public_router)
+    app.include_router(remake_router)
     app.include_router(router, dependencies=[Depends(get_principal)])
     app.include_router(link_router, dependencies=[Depends(get_principal)])
     app.include_router(shared_router)  # signed archive links work without a session (api/share.py)
@@ -203,6 +210,7 @@ def create_app(
 
     @app.exception_handler(AuthError)
     @app.exception_handler(ReferralError)
+    @app.exception_handler(RemakeError)
     async def _auth_error(request: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
@@ -224,6 +232,7 @@ def create_app(
     @app.exception_handler(ApiTokenNotFoundError)
     @app.exception_handler(UserNotFoundError)
     @app.exception_handler(ReferralNotFoundError)
+    @app.exception_handler(RemakeNotFoundError)
     async def _library_not_found(request: Request, exc: LookupError) -> JSONResponse:
         return JSONResponse({"detail": f"{exc} not found"}, status_code=404)
 

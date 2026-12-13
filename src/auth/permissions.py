@@ -48,6 +48,7 @@ APP_TABS: tuple[TabSpec, ...] = (
     TabSpec("graphics", "Карточки", "tools", ("/graphics",), "#38bdf8"),
     TabSpec("music", "Музыка", "tools", ("/music",), "#f472b6", dev=True),
     TabSpec("edit", "Монтаж", "tools", ("/edit",), "#4a9be8"),
+    TabSpec("remake", "Ремейк", "tools", ("/remake",), "#f97316"),
     TabSpec("docs", "Документация", "bottom", ("/docs",), "#94a3b8"),
     TabSpec("library", "Библиотека", "bottom", ("/library",), "#9ca3af", dev=True),
     TabSpec("history", "История", "bottom", ("/history",), "#6e7581", dev=True),

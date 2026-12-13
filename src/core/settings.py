@@ -31,6 +31,15 @@ class Settings(BaseSettings):
     limits_api_url: str | None = Field(default=None, description="Direct base URL for fl-limits (e.g. http://localhost:8070)")
     youtube_api_url: str | None = Field(default=None, description="Direct base URL for auto-youtube (e.g. http://localhost:8080)")
 
+    # LOKI Remake API (Modal)
+    loki_api_url: str = Field(default="", description="LOKI Remake API base URL (e.g. https://...modal.run)")
+    loki_api_token: str = Field(default="", description="LOKI Remake API Bearer token (server-side only)")
+    loki_webhook_secret: str = Field(default="", description="LOKI Remake webhook HMAC-SHA256 secret")
+    loki_webhook_public_url: str = Field(
+        default="",
+        description="Explicit public webhook URL; defaults to {frontend_url}/api/webhooks/loki when HTTPS",
+    )
+
     # Antidetect browser backend ("dolphin" or "octo")
     browser_provider: Literal["dolphin", "octo"] = Field(
         default="dolphin",
