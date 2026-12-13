@@ -243,3 +243,18 @@ def test_remake_admin_only_full_flow_webhook_hmac_and_analytics(tmp_path: Path):
         assert stats["totals"]["total_cost_usd"] == 0.42
         assert stats["totals"]["avg_e2e_sec"] is not None
         assert len(stats["by_preset"]) == 1
+
+        # 9. Promote finished job as viral template preview, and test direct preview upload
+        promote = admin_c.patch(f"/api/remake/templates/{tpl['id']}", json={"preview_job_id": job["id"]})
+        assert promote.status_code == 200, promote.text
+        assert promote.json()["has_preview"] is True
+        assert promote.json()["preview_url"] is not None
+        assert promote.json()["preview_job_id"] == job["id"]
+
+        up_prev = admin_c.post(
+            f"/api/remake/templates/{tpl['id']}/preview",
+            files={"video": ("viral.mp4", b"\x00\x00\x00\x18ftypmp42viral", "video/mp4")},
+        )
+        assert up_prev.status_code == 200, up_prev.text
+        assert up_prev.json()["has_preview"] is True
+        assert up_prev.json()["preview_job_id"] is None

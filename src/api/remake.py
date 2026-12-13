@@ -39,6 +39,13 @@ class RemakeTemplateCreateIn(BaseModel):
     is_public: bool = True
 
 
+class RemakeTemplatePatchIn(BaseModel):
+    title: str | None = Field(default=None, max_length=160)
+    category: str | None = Field(default=None, max_length=64)
+    preview_job_id: str | None = Field(default=None, max_length=64)
+    clear_preview: bool = False
+
+
 class RemakeJobCreateIn(BaseModel):
     analysis_id: str = Field(min_length=1, max_length=64)
     template_id: str | None = Field(default=None, max_length=64)
@@ -132,6 +139,37 @@ async def create_template(body: RemakeTemplateCreateIn, admin: AdminCaller, rema
         title=body.title,
         category=body.category,
         is_public=body.is_public,
+    )
+
+
+@remake_router.patch("/templates/{template_id}")
+async def update_template(
+    template_id: str,
+    body: RemakeTemplatePatchIn,
+    _admin: AdminCaller,
+    remake: Remake,
+) -> dict[str, Any]:
+    return await remake.update_template(
+        template_id,
+        title=body.title,
+        category=body.category,
+        preview_job_id=body.preview_job_id,
+        clear_preview=body.clear_preview,
+    )
+
+
+@remake_router.post("/templates/{template_id}/preview")
+async def upload_template_preview(
+    template_id: str,
+    _admin: AdminCaller,
+    remake: Remake,
+    video: UploadFile = File(...),
+) -> dict[str, Any]:
+    data = await video.read()
+    return await remake.upload_template_preview(
+        template_id,
+        video_bytes=data,
+        filename=video.filename or "preview.mp4",
     )
 
 

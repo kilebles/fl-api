@@ -72,6 +72,8 @@ class RemakeTemplateRecord(Base):
     owner_user_id: Mapped[str | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True, default=None
     )
+    preview_r2_key: Mapped[str | None] = mapped_column(String(300), default=None)
+    preview_job_id: Mapped[str | None] = mapped_column(String(32), default=None)
     is_public: Mapped[bool] = mapped_column(Boolean, default=True)
     uses_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
@@ -279,6 +281,9 @@ class RemakeService:
             "is_public": bool(tpl.is_public),
             "uses_count": int(tpl.uses_count or 0),
             "source_url": self._objects.url(analysis.source_r2_key),
+            "preview_url": self._objects.url(tpl.preview_r2_key) if tpl.preview_r2_key else None,
+            "preview_job_id": tpl.preview_job_id,
+            "has_preview": bool(tpl.preview_r2_key),
             "width": analysis.width,
             "height": analysis.height,
             "duration_sec": analysis.duration_sec,
@@ -501,6 +506,73 @@ class RemakeService:
                 raise RemakeNotFoundError(template_id)
             await session.delete(tpl)
             await session.commit()
+
+    async def update_template(
+        self,
+        template_id: str,
+        *,
+        title: str | None = None,
+        category: str | None = None,
+        preview_job_id: str | None = None,
+        clear_preview: bool = False,
+    ) -> dict[str, Any]:
+        async with self._session() as session:
+            tpl = await session.get(RemakeTemplateRecord, template_id)
+            if tpl is None:
+                raise RemakeNotFoundError(template_id)
+            analysis = await session.get(RemakeAnalysisRecord, tpl.analysis_id)
+            if analysis is None:
+                raise RemakeNotFoundError(tpl.analysis_id)
+
+            if title is not None:
+                clean_title = title.strip()[:160]
+                if not clean_title:
+                    raise RemakeError("Название шаблона не может быть пустым")
+                tpl.title = clean_title
+            if category is not None:
+                tpl.category = category.strip()[:64] or "Вирусные"
+            if clear_preview:
+                tpl.preview_r2_key = None
+                tpl.preview_job_id = None
+            elif preview_job_id is not None:
+                job = await session.get(RemakeJobRecord, preview_job_id)
+                if job is None or job.stage != "done" or not job.result_r2_key:
+                    raise RemakeError("В превью шаблона можно поставить только готовый ремейк")
+                tpl.preview_r2_key = job.result_r2_key
+                tpl.preview_job_id = job.id
+
+            await session.commit()
+            return self._serialize_template(tpl, analysis)
+
+    async def upload_template_preview(
+        self,
+        template_id: str,
+        *,
+        video_bytes: bytes,
+        filename: str,
+    ) -> dict[str, Any]:
+        if not video_bytes:
+            raise RemakeError("Файл видео пустой")
+        if len(video_bytes) > MAX_VIDEO_BYTES:
+            raise RemakeError(f"Видео слишком большое (максимум {MAX_VIDEO_BYTES // (1024 * 1024)} МБ)")
+        ext = _safe_ext(filename)
+        if not ext:
+            raise RemakeError("Поддерживаются только видеофайлы .mp4, .mov, .webm, .m4v")
+
+        async with self._session() as session:
+            tpl = await session.get(RemakeTemplateRecord, template_id)
+            if tpl is None:
+                raise RemakeNotFoundError(template_id)
+            analysis = await session.get(RemakeAnalysisRecord, tpl.analysis_id)
+            if analysis is None:
+                raise RemakeNotFoundError(tpl.analysis_id)
+
+            key = f"remake/previews/{tpl.id}_{uuid.uuid4().hex[:8]}{ext}"
+            await self._objects.put(video_bytes, key, f"preview{ext}")
+            tpl.preview_r2_key = key
+            tpl.preview_job_id = None
+            await session.commit()
+            return self._serialize_template(tpl, analysis)
 
     # ------------------------------------------------------------------
     # Step 2: Create async Remake job with full timing telemetry
