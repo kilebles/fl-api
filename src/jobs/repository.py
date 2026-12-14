@@ -405,6 +405,7 @@ class JobRepository:
                         finished_at=finished_at,
                     )
                     session.add(record)
+                    await session.flush()
                     existing_jobs[job_id] = record
                     restored_jobs += 1
                 else:
