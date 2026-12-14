@@ -18,6 +18,7 @@ from src.api.auth import (
     get_principal,
     set_session_cookie,
 )
+from src.api.credits import admin_credits_router, credits_router
 from src.api.infographics import router as infographics_router
 from src.api.library import router as library_router
 from src.api.prompts import router as prompts_router
@@ -43,6 +44,7 @@ from src.avatars.angles import AvatarBusyError, AvatarStudio, ReferenceAnalyzer
 from src.avatars.service import AvatarNotFoundError, AvatarService
 from src.core.db import Database
 from src.core.settings import Settings
+from src.credits.service import CreditsError, CreditsService, InsufficientCreditsError
 from src.infographics.service import InfographicsService
 from src.infographics.service import NotFoundError as InfographicNotFoundError
 from src.jobs.queue import InputNotFoundError, JobNotFoundError, JobQueue
@@ -98,6 +100,7 @@ def create_app(
         app.state.oauth_secret = settings.auth_secret or secrets.token_hex(32)
         app.state.auth = auth
         app.state.usage = usage
+        app.state.credits = CreditsService(db)
         app.state.referrals = ReferralService(db)
         app.state.remake = remake = RemakeService(db, store, settings)
         app.state.mailer = mailer or ResendMailer(settings.resend_api_key, settings.resend_from)
@@ -146,6 +149,8 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(credits_router)
+    app.include_router(admin_credits_router)
     app.include_router(remake_public_router)
     app.include_router(remake_router)
     app.include_router(router, dependencies=[Depends(get_principal)])
@@ -208,7 +213,20 @@ def create_app(
     async def _mail_error(request: Request, exc: MailDeliveryError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=502)
 
+    @app.exception_handler(InsufficientCreditsError)
+    async def _insufficient_credits(request: Request, exc: InsufficientCreditsError) -> JSONResponse:
+        return JSONResponse(
+            {
+                "detail": str(exc),
+                "code": "insufficient_credits",
+                "required": exc.required,
+                "available": exc.available,
+            },
+            status_code=402,
+        )
+
     @app.exception_handler(AuthError)
+    @app.exception_handler(CreditsError)
     @app.exception_handler(ReferralError)
     @app.exception_handler(RemakeError)
     async def _auth_error(request: Request, exc: ValueError) -> JSONResponse:

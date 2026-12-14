@@ -25,13 +25,18 @@ class Base(DeclarativeBase):
 class Database:
     def __init__(self, url: str) -> None:
         parsed = make_url(url)
-        connect_args = None
+        backend = parsed.get_backend_name()
+        self.is_postgres: bool = backend.startswith("postgresql")
         options: dict = {}
-        if parsed.get_backend_name() == "sqlite":
-            connect_args = {"timeout": 30, "check_same_thread": False}
+        if backend == "sqlite":
+            options["connect_args"] = {"timeout": 30, "check_same_thread": False}
             if parsed.database not in (None, "", ":memory:"):
                 options["poolclass"] = NullPool
-        self.engine: AsyncEngine = create_async_engine(url, connect_args=connect_args, **options)
+        else:
+            options["pool_pre_ping"] = True
+            options["pool_size"] = 10
+            options["max_overflow"] = 10
+        self.engine: AsyncEngine = create_async_engine(url, **options)
         self.session = async_sessionmaker(self.engine, expire_on_commit=False)
 
     async def init(self) -> None:

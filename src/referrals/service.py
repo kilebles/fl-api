@@ -13,6 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from src.auth.permissions import parse_allowed_tabs, serialize_allowed_tabs
 from src.auth.service import UserNotFoundError, UserRecord, display_username
 from src.core.db import Base, Database
+from src.credits.service import CreditTransactionRecord
 
 DEFAULT_COMMISSION_PCT = 25
 DEFAULT_SIGNUP_BONUS = 50.0
@@ -235,7 +236,20 @@ class ReferralService:
 
             bonus = round(float(link.signup_bonus or 0.0), 2)
             if bonus > 0:
-                user.credits_balance = round(float(user.credits_balance or 0.0) + bonus, 2)
+                new_balance = round(float(user.credits_balance or 0.0) + bonus, 2)
+                user.credits_balance = new_balance
+                session.add(
+                    CreditTransactionRecord(
+                        id=uuid.uuid4().hex[:16],
+                        user_id=user.id,
+                        amount=bonus,
+                        balance_after=new_balance,
+                        kind="signup_bonus",
+                        ref_id=f"signup_bonus:{user.id}",
+                        reason=f"Бонус по ссылке {link.code}",
+                        created_at=now,
+                    )
+                )
 
             if link.allowed_tabs_json is not None and user.role != "admin":
                 user.allowed_tabs_json = link.allowed_tabs_json
@@ -264,17 +278,38 @@ class ReferralService:
         now = datetime.now()
 
         async with self._session() as session:
-            user = await session.get(UserRecord, user_id)
+            user_stmt = select(UserRecord).where(UserRecord.id == user_id)
+            if self._db.is_postgres:
+                user_stmt = user_stmt.with_for_update()
+            user = await session.scalar(user_stmt)
             if user is None:
                 raise UserNotFoundError(user_id)
 
-            new_balance = round(max(0.0, float(user.credits_balance or 0.0) + delta), 2)
+            old_balance = round(float(user.credits_balance or 0.0), 2)
+            new_balance = round(max(0.0, old_balance + delta), 2)
+            actual_delta = round(new_balance - old_balance, 2)
             user.credits_balance = new_balance
             user.updated_at = now
+            if actual_delta != 0:
+                session.add(
+                    CreditTransactionRecord(
+                        id=uuid.uuid4().hex[:16],
+                        user_id=user.id,
+                        amount=actual_delta,
+                        balance_after=new_balance,
+                        kind="topup" if (delta > 0 and trigger_referral) else "admin_adjust",
+                        ref_id=None,
+                        reason=clean_reason or ("Пополнение баланса" if delta > 0 else "Корректировка баланса"),
+                        created_at=now,
+                    )
+                )
 
             awarded_info: dict[str, Any] | None = None
             if delta > 0 and trigger_referral and user.referred_by_user_id and user.referred_by_user_id != user.id:
-                referrer = await session.get(UserRecord, user.referred_by_user_id)
+                ref_stmt = select(UserRecord).where(UserRecord.id == user.referred_by_user_id)
+                if self._db.is_postgres:
+                    ref_stmt = ref_stmt.with_for_update()
+                referrer = await session.scalar(ref_stmt)
                 if referrer is not None:
                     link = (
                         await session.get(ReferralLinkRecord, user.referred_by_link_id)
@@ -289,13 +324,15 @@ class ReferralService:
                     if pct > 0:
                         tokens = round(delta * pct / 100.0, 2)
                         if tokens > 0:
-                            referrer.credits_balance = round(float(referrer.credits_balance or 0.0) + tokens, 2)
+                            ref_balance = round(float(referrer.credits_balance or 0.0) + tokens, 2)
+                            referrer.credits_balance = ref_balance
                             referrer.updated_at = now
                             if link is not None:
                                 link.total_earned = round(float(link.total_earned or 0.0) + tokens, 2)
+                            earning_id = uuid.uuid4().hex[:16]
                             session.add(
                                 ReferralEarningRecord(
-                                    id=uuid.uuid4().hex[:16],
+                                    id=earning_id,
                                     link_id=link.id if link else None,
                                     referrer_id=referrer.id,
                                     referred_id=user.id,
@@ -303,6 +340,18 @@ class ReferralService:
                                     commission_pct=pct,
                                     tokens_awarded=tokens,
                                     reason=clean_reason or "Пополнение баланса",
+                                    created_at=now,
+                                )
+                            )
+                            session.add(
+                                CreditTransactionRecord(
+                                    id=uuid.uuid4().hex[:16],
+                                    user_id=referrer.id,
+                                    amount=tokens,
+                                    balance_after=ref_balance,
+                                    kind="referral",
+                                    ref_id=f"ref_earn:{earning_id}",
+                                    reason=f"Реферал @{display_username(user)} ({pct}%)",
                                     created_at=now,
                                 )
                             )
