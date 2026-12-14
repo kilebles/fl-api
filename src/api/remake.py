@@ -18,11 +18,11 @@ from src.remake.service import RemakeApiKeyRecord, RemakeError, RemakeNotFoundEr
 
 remake_router = APIRouter(prefix="/api/remake", tags=["remake"])
 remake_public_router = APIRouter(tags=["remake-public"])
-remake_partner_router = APIRouter(prefix="/api/v1/remake", tags=["remake-b2b"])
+remake_partner_router = APIRouter(prefix="/api/v1/remake", tags=["minimax3"])
 
 _PARTNER_BEARER = HTTPBearer(
     auto_error=False,
-    description="Partner API key issued for your company (`rk_...`).",
+    description="Bearer token (`rk_...`).",
 )
 
 MAX_REF_IMAGE_BYTES = 15 * 1024 * 1024
@@ -88,7 +88,7 @@ class RemakeJobQaIn(BaseModel):
     qa_note: str | None = Field(default=None, max_length=500)
 
 
-class PartnerDetectedPersonOut(BaseModel):
+class DetectedSubject(BaseModel):
     person_id: str = Field(description="Identifier of the detected person (`person_1`..`person_3`).")
     label: str = Field(description="Human-readable label describing the person.")
     description_en: str = Field(description="English scene description.")
@@ -97,7 +97,7 @@ class PartnerDetectedPersonOut(BaseModel):
     bbox: list[float] = Field(default_factory=list, description="Normalized bounding box `[x, y, w, h]`.")
 
 
-class PartnerAnalysisOut(BaseModel):
+class AnalysisResponse(BaseModel):
     id: str = Field(description="Analysis handle reusable in `POST /api/v1/remake/jobs/upload`.")
     title: str
     width: int
@@ -106,10 +106,10 @@ class PartnerAnalysisOut(BaseModel):
     duration_sec: float
     has_audio: bool
     analyze_sec: float | None = None
-    people: list[PartnerDetectedPersonOut] = Field(default_factory=list)
+    people: list[DetectedSubject] = Field(default_factory=list)
 
 
-class PartnerJobOut(BaseModel):
+class JobResponse(BaseModel):
     job_id: str = Field(description="Server-assigned job ID.")
     external_job_id: str | None = Field(default=None, description="Caller idempotency key.")
     analysis_id: str | None = None
@@ -396,7 +396,7 @@ _PARTNER_SCALAR_HTML = f"""<!doctype html>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>LOKI Remake Partner API Reference</title>
+    <title>minimax3 API</title>
   </head>
   <body>
     <script
@@ -410,33 +410,31 @@ _PARTNER_SCALAR_HTML = f"""<!doctype html>
 """
 
 _PARTNER_API_DESCRIPTION = """
-Character & face swap video inference API (`1–3` main characters, `736p` HD or `480p` fast).
+Video character swap inference API (`minimax3`, 1–3 subjects, `736p` / `480p`).
 
-### Authentication
-Pass your company Bearer token on every API call (except `/health` and these docs):
-
+### Auth
 ```http
-Authorization: Bearer rk_your_company_key
+Authorization: Bearer rk_...
 ```
 
-### Async Workflow (1–3 Main Characters)
-1. *(Optional)* Upload a source clip to **`POST /api/v1/remake/analyses/upload`** to detect up to **3** most prominent people (`person_1`..`person_3`) and receive an `analysis_id`.
-2. Submit a render via **`POST /api/v1/remake/jobs/upload`** passing `ref_images` (1–3 portraits) and either `analysis_id` + `target_person_ids` or a `video` file directly. Returns `202 Accepted` with `job_id`.
-3. Poll **`GET /api/v1/remake/jobs/{job_id}`** until `stage == "done"` (or receive an asynchronous `webhook_url` callback).
-4. Download the final MP4 from **`GET /api/v1/remake/jobs/{job_id}/result.mp4`**.
+### Flow
+1. *(Optional)* `POST /api/v1/remake/analyses/upload` — upload source clip, detect up to 3 main subjects (`person_1`..`person_3`), get `analysis_id`.
+2. `POST /api/v1/remake/jobs/upload` — send 1–3 reference images (`ref_images` or `ref_image`) with `analysis_id` (+ optional `target_person_ids`) or raw `video`. Returns `202` with `job_id`.
+3. `GET /api/v1/remake/jobs/{job_id}` — poll until `stage == "done"` (or pass `webhook_url`).
+4. `GET /api/v1/remake/jobs/{job_id}/result.mp4` — download MP4.
 
-### Presets & Options
-* `preset`: `auto` *(default — `fusion_4st` 4-step for 1 person, `v11_8st` 8-step for 2–3 people)*, `fusion_4st`, or `v11_8st`.
-* `short_edge`: `736` *(HD, default)* or `480` *(fast draft)*.
-* `external_job_id`: caller idempotency key (`deduplicated: true` on retries).
+### Options
+* `preset`: `auto` (`fusion_4st` for 1 subject, `v11_8st` for 2–3), `fusion_4st`, `v11_8st`
+* `short_edge`: `736` (default) or `480`
+* `external_job_id`: idempotency key (`deduplicated: true` on retry)
 
-### Webhook Signature Verification (`X-Remake-Signature`)
-If your key or request specifies a `webhook_url`, terminal `remake.completed` / `remake.failed` callbacks are signed with HMAC-SHA256 using your `webhook_secret`:
+### Webhook Signature (`X-Remake-Signature`)
+When `webhook_url` is set, `remake.completed` / `remake.failed` payloads are signed with HMAC-SHA256:
 
 ```python
 import hashlib, hmac
 
-def verify_remake_webhook(raw_body: bytes, header_sig: str, secret: str) -> bool:
+def verify_signature(raw_body: bytes, header_sig: str, secret: str) -> bool:
     expected = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, header_sig)
 ```
@@ -460,44 +458,46 @@ PartnerKey = Annotated[RemakeApiKeyRecord, Depends(require_partner_key)]
 
 
 @remake_partner_router.get("/docs", include_in_schema=False, response_class=HTMLResponse)
-async def partner_scalar_docs() -> HTMLResponse:
+async def v1_scalar_docs() -> HTMLResponse:
     return HTMLResponse(content=_PARTNER_SCALAR_HTML)
 
 
 @remake_partner_router.get("/openapi.json", include_in_schema=False)
-async def partner_openapi_spec(request: Request) -> dict[str, Any]:
+async def v1_openapi_spec(request: Request) -> dict[str, Any]:
     base_url = str(request.base_url).rstrip("/")
     spec = get_openapi(
-        title="LOKI Remake Partner API",
+        title="minimax3",
         version="1.0.0",
-        summary="B2B Character & Face Swap Video API (1–3 Characters, HD 736p).",
+        summary="Video character swap inference API (1–3 subjects, 736p / 480p).",
         description=_PARTNER_API_DESCRIPTION,
         routes=remake_partner_router.routes,
-        servers=[{"url": base_url, "description": "Production Gateway"}],
+        servers=[{"url": base_url, "description": "API"}],
     )
     return spec
 
 
 @remake_partner_router.get(
     "/health",
+    operation_id="health",
     summary="Check service readiness",
-    description="Unauthenticated health check for the B2B Remake gateway.",
+    description="Service health check.",
 )
-async def partner_health(remake: Remake) -> dict[str, Any]:
+async def v1_health(remake: Remake) -> dict[str, Any]:
     return {"status": "ok", "configured": remake.client.enabled}
 
 
 @remake_partner_router.post(
     "/analyses/upload",
+    operation_id="analyzeVideo",
     status_code=201,
-    response_model=PartnerAnalysisOut,
-    summary="Detect up to 3 main characters in a video",
+    response_model=AnalysisResponse,
+    summary="Detect up to 3 main subjects in a video",
     description=(
         "Uploads a source video (`.mp4`, `.mov`, `.webm`, `.m4v`), detects up to 3 largest and most "
-        "frequent people (`person_1`..`person_3`), and returns an `analysis_id` for targeted swapping."
+        "frequent subjects (`person_1`..`person_3`), and returns an `analysis_id` for targeted swapping."
     ),
 )
-async def partner_analyze_upload(
+async def v1_analyze_upload(
     key: PartnerKey,
     remake: Remake,
     video: UploadFile = File(...),
@@ -515,8 +515,8 @@ async def partner_analyze_upload(
             api_key_id=key.id,
             client_name=key.company_name,
         )
-    except LokiNotConfiguredError as exc:
-        raise HTTPException(503, str(exc)) from None
+    except LokiNotConfiguredError:
+        raise HTTPException(503, "Inference backend unavailable") from None
     except LokiApiError as exc:
         raise HTTPException(502, f"Upstream render error ({exc.status_code}): {exc.detail}") from None
     ana.pop("loki_analysis_id", None)
@@ -526,24 +526,26 @@ async def partner_analyze_upload(
 
 @remake_partner_router.get(
     "/analyses/{analysis_id}",
-    response_model=PartnerAnalysisOut,
-    summary="Get detected characters for an analysis",
+    operation_id="getAnalysis",
+    response_model=AnalysisResponse,
+    summary="Get detected subjects for an analysis",
 )
-async def partner_get_analysis(analysis_id: str, key: PartnerKey, remake: Remake) -> dict[str, Any]:
+async def v1_get_analysis(analysis_id: str, key: PartnerKey, remake: Remake) -> dict[str, Any]:
     return await remake.get_partner_analysis(analysis_id, api_key_id=key.id)
 
 
 @remake_partner_router.post(
     "/jobs/upload",
+    operation_id="createJob",
     status_code=202,
-    response_model=PartnerJobOut,
-    summary="Submit a face/character swap render job",
+    response_model=JobResponse,
+    summary="Submit a character swap render job",
     description=(
         "Submit 1–3 reference portrait images (`ref_images` or `ref_image`) together with either "
         "`analysis_id` (+ optional `target_person_ids`) or a raw `video` file. Returns `202 Accepted`."
     ),
 )
-async def partner_create_job_upload(
+async def v1_create_job_upload(
     key: PartnerKey,
     remake: Remake,
     ref_image: UploadFile | None = File(default=None),
@@ -608,23 +610,25 @@ async def partner_create_job_upload(
             external_job_id=external_job_id,
             use_cache=use_cache,
         )
-    except LokiNotConfiguredError as exc:
-        raise HTTPException(503, str(exc)) from None
+    except LokiNotConfiguredError:
+        raise HTTPException(503, "Inference backend unavailable") from None
     except LokiApiError as exc:
         raise HTTPException(502, f"Upstream render error ({exc.status_code}): {exc.detail}") from None
 
 
 @remake_partner_router.get(
     "/jobs/{job_id}",
-    response_model=PartnerJobOut,
+    operation_id="getJob",
+    response_model=JobResponse,
     summary="Poll job status & progress",
 )
-async def partner_get_job(job_id: str, key: PartnerKey, remake: Remake) -> dict[str, Any]:
+async def v1_get_job(job_id: str, key: PartnerKey, remake: Remake) -> dict[str, Any]:
     return await remake.get_partner_job(job_id, api_key_id=key.id)
 
 
 @remake_partner_router.get(
     "/jobs/{job_id}/result.mp4",
+    operation_id="downloadResult",
     summary="Download rendered MP4 video",
     responses={
         200: {
@@ -633,12 +637,12 @@ async def partner_get_job(job_id: str, key: PartnerKey, remake: Remake) -> dict[
         }
     },
 )
-async def partner_download_result(job_id: str, key: PartnerKey, remake: Remake) -> Response:
+async def v1_download_result(job_id: str, key: PartnerKey, remake: Remake) -> Response:
     video_bytes = await remake.get_partner_result_bytes(job_id, api_key_id=key.id)
     return Response(
         content=video_bytes,
         media_type="video/mp4",
-        headers={"Content-Disposition": f'attachment; filename="remake_{job_id[:8]}.mp4"'},
+        headers={"Content-Disposition": f'attachment; filename="{job_id[:8]}.mp4"'},
     )
 
 

@@ -345,17 +345,24 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
         # 1. Public Scalar Docs + OpenAPI spec (no auth, isolated to /api/v1/remake/*)
         docs_res = anon_c.get("/api/v1/remake/docs")
         assert docs_res.status_code == 200
+        assert "minimax3" in docs_res.text
         assert "@scalar/api-reference" in docs_res.text
         assert "/api/v1/remake/openapi.json" in docs_res.text
 
         spec_res = anon_c.get("/api/v1/remake/openapi.json")
         assert spec_res.status_code == 200
         spec = spec_res.json()
+        assert spec["info"]["title"] == "minimax3"
         paths = set(spec["paths"].keys())
         assert "/api/v1/remake/jobs/upload" in paths
         assert "/api/v1/remake/analyses/upload" in paths
         assert all(p.startswith("/api/v1/remake") for p in paths)
         assert "est_cost_usd" not in json.dumps(spec)
+
+        spec_no_servers = {k: v for k, v in spec.items() if k != "servers"}
+        combined_text = (json.dumps(spec_no_servers) + "\n" + docs_res.text).lower()
+        for forbidden in ("loki", "partner", "b2b", "company"):
+            assert forbidden not in combined_text, f"Unexpected {forbidden!r} in public docs/spec"
 
         # 2. Admin creates two company keys (Acme & Beta)
         k1_res = admin_c.post(
