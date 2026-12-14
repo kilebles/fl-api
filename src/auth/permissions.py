@@ -221,8 +221,15 @@ def classify_request(method: str, raw_uri: str) -> RoutePolicy:
         or path.startswith("/files/")
         or path == "/api/shared"
         or path.startswith("/api/shared/")
+        or path == "/api/webhooks/loki"
+        or path.startswith("/api/remake/public/")
+        or path == "/api/v1/remake"
+        or path.startswith("/api/v1/remake/")
     ):
         return RoutePolicy(kind="ignore")
+
+    if path == "/api/remake" or path.startswith("/api/remake/"):
+        return RoutePolicy(admin_only=True, tab="remake", kind="ignore")
 
     if (
         path == "/api/admin"

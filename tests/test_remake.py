@@ -59,7 +59,7 @@ class FakeLokiClient(LokiClient):
     async def health(self) -> dict:
         return {"status": "ok", "service": "loki-remake-test"}
 
-    async def analyze_upload(self, video_bytes: bytes, filename: str, max_people: int = 8) -> dict:
+    async def analyze_upload(self, video_bytes: bytes, filename: str, max_people: int = 3) -> dict:
         self.analyze_calls += 1
         return {
             "analysis_id": f"loki_a_{self.analyze_calls}",
@@ -68,7 +68,8 @@ class FakeLokiClient(LokiClient):
             "fps": 24.0,
             "duration_sec": 12.5,
             "has_audio": True,
-            "people": [
+            "people": getattr(self, "custom_people", None)
+            or [
                 {
                     "person_id": "person_1",
                     "label": "Мужчина в пиджаке",
@@ -127,10 +128,17 @@ def test_remake_admin_only_full_flow_webhook_hmac_and_analytics(tmp_path: Path):
         assert user_c.get("/api/remake/analytics").status_code == 403
 
         # 1. Admin uploads a video for analysis
+        bad_max = admin_c.post(
+            "/api/remake/analyses/upload",
+            files={"video": ("scene.mp4", b"\x00\x00\x00\x18ftypmp42video", "video/mp4")},
+            data={"title": "Офис мем", "max_people": "4"},
+        )
+        assert bad_max.status_code == 422
+
         ana_res = admin_c.post(
             "/api/remake/analyses/upload",
             files={"video": ("scene.mp4", b"\x00\x00\x00\x18ftypmp42video", "video/mp4")},
-            data={"title": "Офис мем", "max_people": "6"},
+            data={"title": "Офис мем", "max_people": "3"},
         )
         assert ana_res.status_code == 201, ana_res.text
         ana = ana_res.json()
@@ -258,3 +266,292 @@ def test_remake_admin_only_full_flow_webhook_hmac_and_analytics(tmp_path: Path):
         assert up_prev.status_code == 200, up_prev.text
         assert up_prev.json()["has_preview"] is True
         assert up_prev.json()["preview_job_id"] is None
+
+        # 10. Top-3 prominent character limit & filtering of tiny background extras
+        fake_loki.custom_people = [
+            {
+                "person_id": "person_bg",
+                "label": "Прохожий на фоне",
+                "description_en": "tiny background extra",
+                "appearances": 18,
+                "screen_time_ratio": 0.75,
+                "bbox": [0.02, 0.1, 0.03, 0.04],
+            },
+            {
+                "person_id": "person_1",
+                "label": "Главный 1",
+                "description_en": "lead 1",
+                "appearances": 16,
+                "screen_time_ratio": 0.67,
+                "bbox": [0.1, 0.1, 0.30, 0.45],
+            },
+            {
+                "person_id": "person_2",
+                "label": "Главный 2",
+                "description_en": "lead 2",
+                "appearances": 14,
+                "screen_time_ratio": 0.58,
+                "bbox": [0.4, 0.1, 0.25, 0.40],
+            },
+            {
+                "person_id": "person_3",
+                "label": "Главный 3",
+                "description_en": "lead 3",
+                "appearances": 12,
+                "screen_time_ratio": 0.50,
+                "bbox": [0.7, 0.1, 0.22, 0.35],
+            },
+            {
+                "person_id": "person_4",
+                "label": "Четвёртый",
+                "description_en": "fourth",
+                "appearances": 10,
+                "screen_time_ratio": 0.42,
+                "bbox": [0.5, 0.2, 0.18, 0.28],
+            },
+        ]
+        top3_ana = admin_c.post(
+            "/api/remake/analyses/upload",
+            files={"video": ("crowd.mp4", b"\x00\x00\x00\x18ftypmp42crowd", "video/mp4")},
+            data={"title": "Массовка"},
+        )
+        assert top3_ana.status_code == 201, top3_ana.text
+        top3_ids = [p["person_id"] for p in top3_ana.json()["people"]]
+        assert top3_ids == ["person_1", "person_2", "person_3"]
+
+        # Reject >3 targets on job creation
+        too_many_targets = admin_c.post(
+            "/api/remake/jobs",
+            json={
+                "analysis_id": top3_ana.json()["id"],
+                "targets": [
+                    {"person_id": f"person_{i}", "ref_image_key": ref_key}
+                    for i in range(1, 5)
+                ],
+            },
+        )
+        assert too_many_targets.status_code == 422
+
+
+def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path):
+    mailer, outbox = _mailer()
+    app = create_app(_settings(tmp_path), mailer=mailer)
+
+    with TestClient(app) as admin_c, TestClient(app) as anon_c:
+        fake_loki = FakeLokiClient()
+        app.state.remake.client = fake_loki
+        _register_and_verify(admin_c, outbox, "adminboss", "boss@example.com")
+
+        # 1. Public Scalar Docs + OpenAPI spec (no auth, isolated to /api/v1/remake/*)
+        docs_res = anon_c.get("/api/v1/remake/docs")
+        assert docs_res.status_code == 200
+        assert "@scalar/api-reference" in docs_res.text
+        assert "/api/v1/remake/openapi.json" in docs_res.text
+
+        spec_res = anon_c.get("/api/v1/remake/openapi.json")
+        assert spec_res.status_code == 200
+        spec = spec_res.json()
+        paths = set(spec["paths"].keys())
+        assert "/api/v1/remake/jobs/upload" in paths
+        assert "/api/v1/remake/analyses/upload" in paths
+        assert all(p.startswith("/api/v1/remake") for p in paths)
+        assert "est_cost_usd" not in json.dumps(spec)
+
+        # 2. Admin creates two company keys (Acme & Beta)
+        k1_res = admin_c.post(
+            "/api/remake/api-keys",
+            json={"company_name": "Acme Corp", "note": "pilot"},
+        )
+        assert k1_res.status_code == 201, k1_res.text
+        k1 = k1_res.json()
+        assert k1["api_key"].startswith("rk_")
+        assert k1["webhook_secret"].startswith("rkwh_")
+
+        k2_res = admin_c.post(
+            "/api/remake/api-keys",
+            json={"company_name": "Beta Studio"},
+        )
+        assert k2_res.status_code == 201
+        k2 = k2_res.json()
+
+        # Verify forward_auth /api/auth/verify handles rk_ and docs cleanly
+        assert anon_c.get(
+            "/api/auth/verify",
+            headers={"X-Forwarded-Method": "GET", "X-Forwarded-Uri": "/api/v1/remake/docs"},
+        ).status_code == 200
+        assert anon_c.get(
+            "/api/auth/verify",
+            headers={
+                "X-Forwarded-Method": "POST",
+                "X-Forwarded-Uri": "/api/v1/remake/jobs/upload",
+                "Authorization": f"Bearer {k1['api_key']}",
+            },
+        ).status_code == 200
+        assert anon_c.get(
+            "/api/auth/verify",
+            headers={
+                "X-Forwarded-Method": "POST",
+                "X-Forwarded-Uri": "/api/v1/remake/jobs/upload",
+                "Authorization": "Bearer rk_invalid_token_123456789",
+            },
+        ).status_code == 401
+
+        h1 = {"Authorization": f"Bearer {k1['api_key']}"}
+        h2 = {"Authorization": f"Bearer {k2['api_key']}"}
+
+        # 3. Acme analyzes and launches a B2B job with external_job_id idempotency
+        p_ana = anon_c.post(
+            "/api/v1/remake/analyses/upload",
+            headers=h1,
+            files={"video": ("acme.mp4", b"\x00\x00\x00\x18ftypmp42acme", "video/mp4")},
+            data={"title": "Acme Ad"},
+        )
+        assert p_ana.status_code == 201, p_ana.text
+        ana_id = p_ana.json()["id"]
+        assert "loki_analysis_id" not in p_ana.json()
+
+        p_job = anon_c.post(
+            "/api/v1/remake/jobs/upload",
+            headers=h1,
+            files=[("ref_images", ("face.jpg", b"\xff\xd8\xff\xe0face", "image/jpeg"))],
+            data={
+                "analysis_id": ana_id,
+                "target_person_ids": "person_1",
+                "external_job_id": "acme-ext-1",
+            },
+        )
+        assert p_job.status_code == 202, p_job.text
+        job_id = p_job.json()["job_id"]
+        assert p_job.json()["deduplicated"] is False
+
+        # Retry with same external_job_id returns existing deduplicated job
+        p_dup = anon_c.post(
+            "/api/v1/remake/jobs/upload",
+            headers=h1,
+            files=[("ref_images", ("face.jpg", b"\xff\xd8\xff\xe0face", "image/jpeg"))],
+            data={
+                "analysis_id": ana_id,
+                "target_person_ids": "person_1",
+                "external_job_id": "acme-ext-1",
+            },
+        )
+        assert p_dup.status_code == 202
+        assert p_dup.json()["job_id"] == job_id
+        assert p_dup.json()["deduplicated"] is True
+
+        # Beta cannot view Acme's analysis or job (404 isolation)
+        assert anon_c.get(f"/api/v1/remake/analyses/{ana_id}", headers=h2).status_code == 404
+        assert anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h2).status_code == 404
+
+        # 4. Simulate completion webhook with factual cost breakdown (unfinalized)
+        async def _get_loki_id() -> str:
+            j = await app.state.remake.get_job(job_id)
+            return str(j["loki_job_id"])
+
+        import asyncio
+
+        loki_jid = asyncio.run(_get_loki_id())
+        wh_payload = json.dumps(
+            {
+                "job_id": loki_jid,
+                "external_job_id": job_id,
+                "stage": "done",
+                "elapsed_sec": 240.0,
+                "gpu_active_sec": 195.0,
+                "gpu_boot_sec": 24.0,
+                "gpu_idle_sec": 0.0,
+                "est_cost_usd": 0.51,
+                "cost_finalized": False,
+                "cost_breakdown": {
+                    "gpu_compute_usd": 0.435,
+                    "gpu_boot_usd": 0.054,
+                    "gpu_idle_usd": 0.0,
+                    "cpu_usd": 0.015,
+                    "vlm_usd": 0.006,
+                    "total_usd": 0.51,
+                },
+                "gpu_name": "NVIDIA B200",
+                "output_mb": 6.2,
+            }
+        ).encode("utf-8")
+        sig = "sha256=" + hmac.new(b"whsec_test_secret", wh_payload, hashlib.sha256).hexdigest()
+        assert anon_c.post(
+            "/api/webhooks/loki",
+            content=wh_payload,
+            headers={"X-Loki-Signature": sig, "Content-Type": "application/json"},
+        ).status_code == 200
+
+        for _ in range(30):
+            pj = anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h1).json()
+            if pj["stage"] == "done":
+                break
+            time.sleep(0.05)
+
+        # Partner job status & result.mp4 must NEVER leak internal Modal cost
+        pj = anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h1).json()
+        assert pj["stage"] == "done"
+        assert "est_cost_usd" not in pj
+        assert "cost_breakdown" not in pj
+        dl = anon_c.get(f"/api/v1/remake/jobs/{job_id}/result.mp4", headers=h1)
+        assert dl.status_code == 200
+        assert dl.content.startswith(b"\x00\x00\x00\x18ftypmp42")
+
+        # 5. Scaledown reconciliation updates cost_finalized & idle tail
+        async def _reconcile_test() -> None:
+            from datetime import datetime, timedelta
+            from src.remake.service import RemakeJobRecord
+
+            async with app.state.remake._session() as session:
+                rec = await session.get(RemakeJobRecord, job_id)
+                assert rec is not None
+                rec.render_done_at = datetime.now() - timedelta(seconds=70)
+                await session.commit()
+
+            async def fake_get_job(_ljid: str) -> dict:
+                return {
+                    "job_id": _ljid,
+                    "stage": "done",
+                    "gpu_active_sec": 195.0,
+                    "gpu_boot_sec": 24.0,
+                    "gpu_idle_sec": 60.0,
+                    "est_cost_usd": 0.644,
+                    "cost_finalized": True,
+                    "cost_breakdown": {
+                        "gpu_compute_usd": 0.435,
+                        "gpu_boot_usd": 0.054,
+                        "gpu_idle_usd": 0.134,
+                        "cpu_usd": 0.015,
+                        "vlm_usd": 0.006,
+                        "total_usd": 0.644,
+                    },
+                }
+
+            fake_loki.get_job = fake_get_job  # type: ignore[method-assign]
+            await app.state.remake.poll_active_jobs_once()
+
+        asyncio.run(_reconcile_test())
+
+        # 6. Admin QA rating + analytics table with per-company breakdown & filter
+        qa_res = admin_c.patch(
+            f"/api/remake/jobs/{job_id}/qa",
+            json={"qa_rating": 1, "qa_note": "Отличный липсинк"},
+        )
+        assert qa_res.status_code == 200
+        assert qa_res.json()["qa_rating"] == 1
+
+        ana_stats = admin_c.get(f"/api/remake/analytics?days=30&api_key_id={k1['id']}").json()
+        assert ana_stats["totals"]["total_jobs"] == 1
+        assert ana_stats["totals"]["total_cost_usd"] == 0.644
+        assert ana_stats["totals"]["avg_gpu_active_sec"] == 195.0
+        assert len(ana_stats["by_client"]) == 1
+        assert ana_stats["by_client"][0]["client_name"] == "Acme Corp"
+        row = ana_stats["jobs"][0]
+        assert row["cost_finalized"] is True
+        assert row["cost_breakdown"]["gpu_idle_usd"] == 0.134
+        assert row["source_url"]
+        assert len(row["ref_urls"]) == 1
+        assert row["qa_rating"] == 1
+
+        # 7. Deactivating key rejects partner API calls with 401
+        assert admin_c.patch(f"/api/remake/api-keys/{k1['id']}", json={"is_active": False}).status_code == 200
+        assert anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h1).status_code == 401

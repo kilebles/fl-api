@@ -638,8 +638,23 @@ async def verify_gateway_auth(
     header = request.headers.get("authorization", "")
     bearer = header.removeprefix("Bearer ").strip() if header.startswith("Bearer ") else ""
     orig_uri = request.headers.get("x-forwarded-uri", "")
+    orig_path = orig_uri.split("?", 1)[0]
     fwd_token = parse_qs(urlparse(orig_uri).query).get("token", [""])[0] if "?" in orig_uri else ""
     candidate_token = bearer or request.query_params.get("token", "") or fwd_token
+
+    if (
+        (orig_method in ("GET", "HEAD") and orig_path in ("/api/v1/remake/docs", "/api/v1/remake/openapi.json", "/api/v1/remake/health"))
+        or (orig_method in ("GET", "HEAD") and orig_path.startswith("/api/remake/public/"))
+        or (orig_method == "POST" and orig_path == "/api/webhooks/loki")
+    ):
+        return {"ok": True}
+
+    if orig_path == "/api/v1/remake" or orig_path.startswith("/api/v1/remake/"):
+        if candidate_token.startswith("rk_"):
+            remake_svc = getattr(request.app.state, "remake", None)
+            if remake_svc is not None and await remake_svc.authenticate_api_key(candidate_token):
+                return {"ok": True}
+            raise HTTPException(401, "Недействительный или отозванный API-ключ")
 
     if settings.api_token and candidate_token and secrets.compare_digest(candidate_token, settings.api_token):
         response.headers[GATEWAY_AUTH_HEADER] = sign_oauth_state({"svc": True, "iat": int(time.time())}, secret)

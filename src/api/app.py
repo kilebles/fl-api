@@ -22,7 +22,7 @@ from src.api.credits import admin_credits_router, credits_router
 from src.api.infographics import router as infographics_router
 from src.api.library import router as library_router
 from src.api.prompts import router as prompts_router
-from src.api.remake import remake_public_router, remake_router
+from src.api.remake import remake_partner_router, remake_public_router, remake_router
 from src.api.routes import router
 from src.api.share import link_router, shared_router
 from src.auth.mailer import MailDeliveryError, ResendMailer
@@ -152,6 +152,7 @@ def create_app(
     app.include_router(credits_router)
     app.include_router(admin_credits_router)
     app.include_router(remake_public_router)
+    app.include_router(remake_partner_router)
     app.include_router(remake_router)
     app.include_router(router, dependencies=[Depends(get_principal)])
     app.include_router(link_router, dependencies=[Depends(get_principal)])

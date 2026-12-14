@@ -71,14 +71,14 @@ class LokiClient:
                 raise LokiApiError(resp.status_code, self._error_detail(resp))
             return resp.json()
 
-    async def analyze_upload(self, video_bytes: bytes, filename: str, max_people: int = 8) -> dict[str, Any]:
+    async def analyze_upload(self, video_bytes: bytes, filename: str, max_people: int = 3) -> dict[str, Any]:
         headers = self._headers()
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(
                 f"{self.base_url}/v1/analyses/upload",
                 headers=headers,
                 files={"video": (filename or "clip.mp4", video_bytes, "video/mp4")},
-                data={"max_people": str(max(1, min(max_people, 12)))},
+                data={"max_people": str(max(1, min(max_people, 3)))},
             )
             if resp.status_code >= 400:
                 raise LokiApiError(resp.status_code, self._error_detail(resp))
