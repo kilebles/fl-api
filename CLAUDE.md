@@ -163,11 +163,12 @@ angle`) and posts every clip into `videos/` (`/upload/{name}`, written beside an
 to the store as before; progress keeps a 180 s lease. Not claimed within `GPU_CARDS_CLAIM_WAIT` (30 min), the worker gone
 or failed — the missing cards render on the server. `GPU_CARDS=false` — off. `GET /api/gpu/cards/status` — workers, jobs.
 Models of the card search (15.12, `src/infographics/services/llm.py`): the prepayment of the Gemini API key ran out
-(402 from 14:42 UTC — every run found 0 images), so the detector, the title check and the picture choice ask **agy by
-subscription** first (`INFOGRAPHICS_CLI_MODEL`, gemini-4-neon-low; the task in task.md, the images beside it, the answer
-in answer.json; no commands, edits only in the task folder — as fl-montage), then the API (`GOOGLE_API_KEY`). agy not
-signed in / out of quota — skipped for the rest of the run. `INFOGRAPHICS_LLM=api` — the API only; `AGY_PATH`. agy's
-login lives in the Windows profile: it answers in the fl-api process (the Administrator's interactive task), not over SSH.
+(402 from 14:42 UTC — every run found 0 images); Danil: leave the paid key altogether. The detector, the title check and
+the picture choice ask **agy by subscription** only (`INFOGRAPHICS_CLI_MODEL`, gemini-4-neon-low; the task in task.md,
+the images beside it, the answer in answer.json; no commands, edits only in the task folder — as fl-montage). agy not
+signed in / out of quota — not asked again for the rest of the run. `INFOGRAPHICS_LLM=api` — the paid API instead, only
+on purpose; `AGY_PATH`. agy's login lives in the Windows profile: it answers in the fl-api process (the Administrator's
+interactive task), not over SSH.
 
 ## Voice (`/api/voice`)
 

@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     prompt_template_model: str = Field(default="gemini-2.5-flash", description="Model that extracts templates from briefs")
     prompt_parallel_runs: int = Field(default=2, description="Prompt generation runs at once")
     infographics_model: str = Field(default="gemini-2.5-flash", description="Gemini model of the infographics pipeline")
-    infographics_llm: str = Field(default="cli", description="Card pipeline models: cli — agy by subscription, the API as a fallback; api — the Gemini API only")
+    infographics_llm: str = Field(default="cli", description="Card pipeline models: cli — agy by subscription only; api — the paid Gemini API (on purpose only)")
     infographics_cli_model: str = Field(default="gemini-4-neon-low", description="agy model of the card pipeline")
     agy_path: str = Field(default="", description="Antigravity CLI (agy) binary; empty — PATH and the usual places")
     renderer_dir: Path = Field(default=Path("renderer"), description="Remotion project that renders infographic cards")

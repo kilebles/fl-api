@@ -1,4 +1,4 @@
-"""The card pipeline asks agy by subscription first, the paid API as a fallback (15.12: the API key's prepayment ran out)."""
+"""The card pipeline asks agy by subscription, never the paid API by itself (15.12: the API key's prepayment ran out)."""
 
 import json
 import stat
@@ -12,7 +12,7 @@ from src.infographics.config import CliSettings, GoogleAISettings, Settings, bui
 from src.infographics.models import ImageCandidate
 from src.infographics.services.image_relevance import GeminiImageRelevanceService
 from src.infographics.services.image_selection import GeminiImageSelectionService
-from src.infographics.services.llm import AgyAsker, ChainAsker, GeminiApiAsker, LLMUnavailable
+from src.infographics.services.llm import AgyAsker, GeminiApiAsker, LLMUnavailable
 
 FAKE_AGY = """#!{python}
 import json, re, sys
@@ -77,41 +77,31 @@ def test_relevance_and_selection_through_agy(tmp_path: Path, mode: str):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake agy is a POSIX script")
-def test_agy_signed_out_falls_back_to_the_api_and_stays_off(tmp_path: Path):
+def test_agy_signed_out_stays_off_for_the_run(tmp_path: Path):
     exe, log = _fake_agy(tmp_path, "signed-out")
-
-    class Api:
-        label = "api"
-        calls = 0
-
-        def ask(self, prompt, schema, images=None, temperature=None):
-            Api.calls += 1
-            return schema(relevant_indices=[1])
-
     agy = AgyAsker("gemini-4-neon-low", str(exe), work_root=tmp_path / "jobs")
-    service = GeminiImageRelevanceService(ChainAsker([agy, Api()]))
+    service = GeminiImageRelevanceService(agy)
     for _ in range(3):
-        assert [c.source_id for c in service.filter_relevant("Harold", [_cand(0), _cand(1)])] == ["1"]
-    assert Api.calls == 3
+        with pytest.raises(LLMUnavailable, match="sign in"):
+            service.filter_relevant("Harold", [_cand(0), _cand(1)])
     assert len([line for line in log.read_text().splitlines() if line]) == 1  # agy asked once, then skipped
-    assert "sign in" in agy.off_reason
 
 
-def test_no_agy_and_no_key_is_a_clear_error(tmp_path: Path, monkeypatch):
+def test_no_agy_is_a_clear_error_even_with_a_key(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr("src.infographics.services.llm.find_agy", lambda explicit="": None)
-    asker = build_asker(Settings(google=GoogleAISettings(api_key=""), cli=CliSettings(work_dir=tmp_path)))
+    asker = build_asker(Settings(google=GoogleAISettings(api_key="paid"), cli=CliSettings(work_dir=tmp_path)))
 
     class Answer(BaseModel):
         x: int = 0
 
-    with pytest.raises(RuntimeError, match="agy not found"):
+    with pytest.raises(LLMUnavailable, match="agy not found"):
         asker.ask("q", Answer)
 
 
 def test_build_asker_modes(tmp_path: Path):
-    both = build_asker(Settings(google=GoogleAISettings(api_key="k"), cli=CliSettings(work_dir=tmp_path)))
-    assert isinstance(both, ChainAsker) and [a.label for a in both.askers] == ["agy", "api"]
+    cli = build_asker(Settings(google=GoogleAISettings(api_key="k"), cli=CliSettings(work_dir=tmp_path)))
+    assert isinstance(cli, AgyAsker)  # a key in .env does not bring the paid API back
     only_api = build_asker(Settings(google=GoogleAISettings(api_key="k"), cli=CliSettings(mode="api")))
     assert isinstance(only_api, GeminiApiAsker)
     with pytest.raises(LLMUnavailable):

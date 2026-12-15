@@ -1,12 +1,12 @@
-"""JSON answers for the card pipeline: Antigravity CLI by subscription first, the paid Gemini API as a fallback (15.12).
+"""JSON answers for the card pipeline: Antigravity CLI by subscription, no paid API key (15.12).
 
 15.12 the prepayment of the Gemini API key ran out (402 «Your prepayment credits are depleted»): from 14:42 UTC every
-card run found 0 images and the reels fell back to other shots. The other modules (reels, footage search,
-infographics, voice) talk to models through the subscription CLIs; the cards now do too. `agy` (`AGY_PATH` or the
-usual places) gets the task in a file in its own folder, the images beside it, and writes the answer to
-`answer.json` — the same way fl-montage calls it, with the same safe permissions (no commands, edits only in the
-task folder). The CLI missing, not signed in, out of quota or failing → the API (when `GOOGLE_API_KEY` is set).
-`INFOGRAPHICS_LLM=api` — the API only, as before.
+card run found 0 images and the reels fell back to other shots. Danil: leave the paid key altogether — the other
+modules (reels, footage search, infographics, voice) talk to models through the subscription CLIs, the cards now do
+too. `agy` (`AGY_PATH` or the usual places) gets the task in a file in its own folder, the images beside it, and
+writes the answer to `answer.json` — the same way fl-montage calls it, with the same safe permissions (no commands,
+edits only in the task folder). agy missing, not signed in or out of quota — the rest of the run does not ask it
+again (the cards of that run get no images). `INFOGRAPHICS_LLM=api` — the paid API instead, only when set on purpose.
 """
 
 from __future__ import annotations
@@ -202,23 +202,3 @@ class GeminiApiAsker:
                                              **({"temperature": temperature} if temperature is not None else {}))
         response = call_with_retry(lambda: self._client.models.generate_content(model=self.model, contents=contents, config=config))
         return schema.model_validate_json(response.text)
-
-
-class ChainAsker:
-    """The first asker that answers; an unavailable one is skipped for the rest of the run."""
-
-    def __init__(self, askers: list[JsonAsker]) -> None:
-        self.askers = askers
-        self.label = "+".join(a.label for a in askers)
-
-    def ask(self, prompt: str, schema: type[M], images: list[Path] | None = None, temperature: float | None = None) -> M:
-        errors: list[str] = []
-        for asker in self.askers:
-            try:
-                return asker.ask(prompt, schema, images, temperature)
-            except LLMUnavailable as exc:
-                errors.append(f"{asker.label}: {exc}")
-            except Exception as exc:  # noqa: BLE001 — a broken answer of one way is not the end: try the next
-                logger.warning("%s failed: %s", asker.label, exc)
-                errors.append(f"{asker.label}: {exc}")
-        raise RuntimeError("no model answered — " + " | ".join(e[:300] for e in errors))

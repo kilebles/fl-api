@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from src.core.settings import get_settings as get_app_settings
-from src.infographics.services.llm import AgyAsker, ChainAsker, GeminiApiAsker, JsonAsker
+from src.infographics.services.llm import AgyAsker, GeminiApiAsker, JsonAsker
 
 
 class GoogleAISettings(BaseModel):
@@ -16,7 +16,7 @@ class GoogleAISettings(BaseModel):
 
 
 class CliSettings(BaseModel):
-    mode: str = "cli"  # cli — agy by subscription, the API as a fallback; api — the API only
+    mode: str = "cli"  # cli — agy by subscription only; api — the paid API only (set on purpose)
     model: str = "gemini-4-neon-low"
     agy_path: str = ""
     work_dir: Path | None = None
@@ -37,9 +37,7 @@ def get_settings() -> Settings:
 
 
 def build_asker(settings: Settings) -> JsonAsker:
-    """agy first (subscription), the paid API after it — or the API only with `INFOGRAPHICS_LLM=api`."""
-    api = GeminiApiAsker(settings.google.api_key, settings.google.model)
+    """agy by subscription; the paid API only with `INFOGRAPHICS_LLM=api` (15.12: no fallback to the paid key)."""
     if settings.cli.mode == "api":
-        return api
-    agy = AgyAsker(settings.cli.model, settings.cli.agy_path, work_root=settings.cli.work_dir)
-    return ChainAsker([agy, api] if settings.google.api_key else [agy])
+        return GeminiApiAsker(settings.google.api_key, settings.google.model)
+    return AgyAsker(settings.cli.model, settings.cli.agy_path, work_root=settings.cli.work_dir)
