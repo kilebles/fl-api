@@ -2,14 +2,11 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 
 from src.infographics.categories import CATEGORIES
-from src.infographics.config import GoogleAISettings
 from src.infographics.models import ImageCandidate
-from src.infographics.services.gemini_retry import call_with_retry
+from src.infographics.services.llm import JsonAsker
 from src.infographics.services.wikimedia import WikimediaSearchService
 
 _INSTRUCTION = """A search for "{query}" — {subject_noun} from history — on
@@ -43,9 +40,10 @@ class ImageRelevanceService(Protocol):
 
 
 class GeminiImageRelevanceService:
-    def __init__(self, settings: GoogleAISettings) -> None:
-        self._client = genai.Client(api_key=settings.api_key)
-        self._model = settings.model
+    """Which Commons titles picture the subject — one text-only question (agy first, the API as a fallback)."""
+
+    def __init__(self, asker: JsonAsker) -> None:
+        self._ask = asker
 
     def filter_relevant(
         self, query: str, candidates: list[ImageCandidate], category: str = "people"
@@ -55,23 +53,10 @@ class GeminiImageRelevanceService:
 
         spec = CATEGORIES.get(category, CATEGORIES["people"])
         titles = "\n".join(f"{i}: {c.title}" for i, c in enumerate(candidates))
-        response = call_with_retry(
-            lambda: self._client.models.generate_content(
-                model=self._model,
-                contents=_INSTRUCTION.format(
-                    query=query,
-                    subject_noun=spec.subject_noun,
-                    image_rules=spec.image_rules,
-                    titles=titles,
-                ),
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=_RelevantIndices,
-                ),
-            )
+        parsed = self._ask.ask(
+            _INSTRUCTION.format(query=query, subject_noun=spec.subject_noun, image_rules=spec.image_rules, titles=titles),
+            _RelevantIndices,
         )
-        parsed = _RelevantIndices.model_validate_json(response.text)
-
         return [candidates[i] for i in parsed.relevant_indices if 0 <= i < len(candidates)]
 
 
