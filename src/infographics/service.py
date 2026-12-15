@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import uuid
 from datetime import datetime
 from enum import StrEnum
@@ -39,6 +40,7 @@ from sqlalchemy.orm import Mapped, defer, mapped_column
 from src.core.db import Base, Database
 from src.core.settings import Settings
 from src.core.time import utcnow
+from src.infographics.gpu import CardsGpu
 from src.storage.objects import ObjectStore
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -115,8 +117,10 @@ def _entries(scenario_json: Path) -> list[dict[str, Any]]:
 
 
 class InfographicsService:
-    def __init__(self, db: Database, objects: ObjectStore, settings: Settings) -> None:
+    def __init__(self, db: Database, objects: ObjectStore, settings: Settings, gpu: CardsGpu | None = None) -> None:
         self._session = db.session
+        self.gpu = gpu or CardsGpu(enabled=settings.gpu_cards)
+        self._gpu_claim_wait = settings.gpu_cards_claim_wait
         self._objects = objects
         self._work_dir = (settings.work_dir / "infographics").resolve()
         self._renderer_dir = settings.renderer_dir.resolve()
@@ -347,6 +351,10 @@ class InfographicsService:
             }
             plan_path = work / "plan.json"
             plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+            if plan["items"] and self.gpu.available():
+                await self._render_on_gpu(run_id, plan, scenario_dir, entries, videos_dir, log_path)
+                plan["items"] = [i for i in plan["items"] if not self._has_video(entries, Path(i["output"]))]
+                plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
             if plan["items"]:
                 self._rendering += 1
                 try:
@@ -371,6 +379,46 @@ class InfographicsService:
                 return
             logger.error(f"[infographics] run {run_id} failed: {type(e).__name__}: {e}")
             await self._set(run_id, state=InfographicState.FAILED.value, error=f"{e}", finished_at=utcnow())
+
+    @staticmethod
+    def _has_video(entries: list[dict[str, Any]], output: Path) -> bool:
+        return any(e["id"] == output.stem and e["video_key"] for e in entries)
+
+    async def _render_on_gpu(
+        self,
+        run_id: str,
+        plan: dict[str, Any],
+        images_dir: Path,
+        entries: list[dict[str, Any]],
+        videos_dir: Path,
+        log_path: Path,
+    ) -> None:
+        """Hand the cards to the GPU worker and move its clips to the store as they arrive. Returns when the job is
+        done, failed or cancelled; what is still missing the caller renders on the server."""
+        items = [{"image": i["image"], "props": i["props"], "output": Path(i["output"]).name} for i in plan["items"]]
+        job = self.gpu.enqueue(run_id, images_dir, videos_dir, items)
+        started = time.monotonic()
+        with log_path.open("ab") as log:
+            log.write(f"=== render on the GPU worker: job {job.id}, {len(items)} cards\n".encode())
+        try:
+            while True:
+                await asyncio.sleep(POLL_SECONDS)
+                await self._upload_videos(run_id, entries, videos_dir)
+                self.gpu.expire()
+                if job.status in ("done", "failed", "cancelled"):
+                    break
+                if job.status == "pending" and (not self.gpu.available() or time.monotonic() - started > self._gpu_claim_wait):
+                    self.gpu.cancel(job.id)
+                    break
+        finally:
+            if job.status in ("pending", "running"):
+                self.gpu.cancel(job.id)
+        await self._upload_videos(run_id, entries, videos_dir)
+        left = sum(1 for i in items if not self._has_video(entries, videos_dir / i["output"]))
+        note = f"{job.status}" + (f" ({job.error})" if job.error else "") + (f", {left} cards left to the server" if left else "")
+        with log_path.open("ab") as log:
+            log.write(f"=== GPU worker {job.worker_id or '—'}: {note}, {time.monotonic() - started:.0f} s\n".encode())
+        logger.info(f"[infographics] run {run_id} GPU job {job.id}: {note}")
 
     def _render_concurrency(self) -> int | None:
         """Chrome tabs of a render about to start: RENDER_CONCURRENCY, else Remotion's default (half the CPU threads)

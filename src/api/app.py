@@ -19,6 +19,7 @@ from src.api.auth import (
     set_session_cookie,
 )
 from src.api.credits import admin_credits_router, credits_router
+from src.api.gpu_cards import router as gpu_cards_router
 from src.api.infographics import router as infographics_router
 from src.api.library import router as library_router
 from src.api.prompts import router as prompts_router
@@ -159,6 +160,7 @@ def create_app(
     app.include_router(shared_router)  # signed archive links work without a session (api/share.py)
     app.include_router(prompts_router, dependencies=[Depends(get_principal)])
     app.include_router(infographics_router, dependencies=[Depends(get_principal)])
+    app.include_router(gpu_cards_router)
     app.include_router(library_router, dependencies=[Depends(get_principal)])
     if settings.mcp_enabled:
         mount_mcp_on_app(app, settings)

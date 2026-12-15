@@ -1,6 +1,7 @@
 // Renders a batch of PersonalityCard clips: `node render.mjs plan.json`.
 //
 // plan.json: { "imagesDir": "/abs/dir", "concurrency": null | number,
+//              "gl": optional Chromium GL ("angle" on the GPU worker), "hardwareAcceleration": optional,
 //              "items": [{ "image": "1.1.jpg", "props": { name, years, ... }, "output": "/abs/1.1.mp4" }] }
 //
 // The project is bundled and Chrome is opened once per batch. Images are served from
@@ -43,6 +44,8 @@ console.log(`PROGRESS render ${done}/${plan.items.length}`);
 
 let browser;
 let serveUrl;
+const chromiumOptions = plan.gl ? { gl: plan.gl } : undefined;
+const newBrowser = () => openBrowser("chrome", chromiumOptions ? { chromiumOptions } : {});
 
 async function renderOne(item) {
   const inputProps = { ...item.props, image: imageBase + encodeURIComponent(item.image) };
@@ -58,6 +61,8 @@ async function renderOne(item) {
     puppeteerInstance: browser,
     concurrency: plan.concurrency ?? null,
     overwrite: true,
+    ...(chromiumOptions ? { chromiumOptions } : {}),
+    ...(plan.hardwareAcceleration ? { hardwareAcceleration: plan.hardwareAcceleration } : {}),
   });
   renameSync(partial, item.output);
 }
@@ -72,7 +77,7 @@ try {
       rspack: true,
       bundlerOverride: enableTailwind,
     });
-    browser = await openBrowser("chrome");
+    browser = await newBrowser();
     const failed = [];
     for (const item of todo) {
       try {
@@ -86,7 +91,7 @@ try {
     }
     if (failed.length) {
       await browser.close({ silent: true }).catch(() => {});
-      browser = await openBrowser("chrome");
+      browser = await newBrowser();
       for (const item of failed) {
         console.log(`RETRY ${item.output}`);
         try {
