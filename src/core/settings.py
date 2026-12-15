@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     renderer_dir: Path = Field(default=Path("renderer"), description="Remotion project that renders infographic cards")
     render_concurrency: int | None = Field(default=None, description="Chrome tabs per render (None = Remotion default; 1 on a small server)")
     infographics_parallel_runs: int = Field(default=2, description="Infographic runs at once (search one at a time, renders share the tabs)")
+    gpu_cards: bool = Field(default=True, description="Card renders go to the GPU worker (render-pc) when one with `cards` is online")
+    gpu_cards_claim_wait: float = Field(default=1800, description="Seconds a card job may wait for the GPU worker before the server renders it")
 
     # Web API & Auth
     api_token: str = Field(default="", description="Bearer token for internal/service API access; empty disables token auth")
