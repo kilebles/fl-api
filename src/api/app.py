@@ -231,9 +231,15 @@ def create_app(
     @app.exception_handler(AuthError)
     @app.exception_handler(CreditsError)
     @app.exception_handler(ReferralError)
-    @app.exception_handler(RemakeError)
     async def _auth_error(request: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.exception_handler(RemakeError)
+    async def _remake_error(request: Request, exc: RemakeError) -> JSONResponse:
+        return JSONResponse(
+            {"detail": str(exc), "error_code": exc.error_code},
+            status_code=422,
+        )
 
     @app.exception_handler(JobNotFoundError)
     async def _not_found(request: Request, exc: JobNotFoundError) -> JSONResponse:

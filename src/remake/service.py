@@ -93,6 +93,54 @@ def _select_top_people(items: list[dict[str, Any]], max_people: int = MAX_PEOPLE
 class RemakeError(ValueError):
     """Domain validation error in LOKI Remake operations."""
 
+    def __init__(self, message: str, *, error_code: str = "internal_error") -> None:
+        super().__init__(message)
+        self.error_code = error_code
+
+
+def classify_remake_error_code(error_text: str | None) -> str:
+    """Map raw failure diagnostics to one of 4 stable API error codes."""
+    text = (error_text or "").lower()
+    if any(
+        kw in text
+        for kw in (
+            "moderation",
+            "prohibited_content",
+            "prohibited",
+            "safety",
+            "nsfw",
+            "content policy",
+            "policy violation",
+            "модерац",
+        )
+    ):
+        return "moderation"
+    if any(
+        kw in text
+        for kw in (
+            "не найдено лиц",
+            "person not found",
+            "no face",
+            "no person",
+            "unknown target_person_id",
+            "главных персонажей",
+        )
+    ):
+        return "person_not_found"
+    if any(
+        kw in text
+        for kw in (
+            "меньше персонажей",
+            "too many",
+            "fewer people",
+            "от 1 до 3 портретных",
+            "between 1 and 3 reference",
+            "совпадать с количеством фото",
+        )
+    ):
+        return "too_many_refs"
+    return "internal_error"
+
 
 class RemakeNotFoundError(LookupError):
     """Requested analysis, template, or job does not exist."""
@@ -194,6 +242,7 @@ class RemakeJobRecord(Base):
     total_steps: Mapped[int | None] = mapped_column(Integer, default=None)
     message: Mapped[str | None] = mapped_column(String(300), default=None)
     error: Mapped[str | None] = mapped_column(Text, default=None)
+    error_code: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
 
     deduplicated: Mapped[bool] = mapped_column(Boolean, default=False)
     cache_hit: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -512,6 +561,10 @@ class RemakeService:
     def serialize_partner_job(job: RemakeJobRecord, *, deduplicated: bool | None = None) -> dict[str, Any]:
         """Serialize job status and factual compute cost telemetry for external API callers."""
         is_done = job.stage == "done" and bool(job.result_r2_key)
+        is_failed = job.stage == "failed"
+        resolved_code = (
+            (job.error_code or classify_remake_error_code(job.error)) if is_failed else None
+        )
         return {
             "job_id": job.id,
             "external_job_id": job.external_job_id,
@@ -536,6 +589,7 @@ class RemakeService:
             "status_url": f"/api/v1/remake/jobs/{job.id}",
             "result_url": f"/api/v1/remake/jobs/{job.id}/result.mp4" if is_done else None,
             "error": job.error,
+            "error_code": resolved_code,
             "created_at": job.created_at,
             "ready_at": job.ready_at,
         }
@@ -1041,7 +1095,10 @@ class RemakeService:
                 valid_pids = {str(p.get("person_id") or "") for p in selectable}
                 for pid in target_person_ids:
                     if pid not in valid_pids:
-                        raise RemakeError("Можно выбрать только до 3 главных персонажей из видео")
+                        raise RemakeError(
+                            "Можно выбрать только до 3 главных персонажей из видео",
+                            error_code="person_not_found",
+                        )
             tpl: RemakeTemplateRecord | None = None
             if template_id:
                 tpl = await session.get(RemakeTemplateRecord, template_id)
@@ -1123,11 +1180,14 @@ class RemakeService:
                 else:
                     raise
         except Exception as exc:
+            err_msg = str(exc)[:500]
+            err_code = classify_remake_error_code(err_msg)
             async with self._session() as session:
                 j = await session.get(RemakeJobRecord, job_id)
                 if j is not None:
                     j.stage = "failed"
-                    j.error = str(exc)[:500]
+                    j.error = err_msg
+                    j.error_code = err_code
                     j.updated_at = datetime.now()
                     await session.commit()
             raise
@@ -1171,7 +1231,10 @@ class RemakeService:
         use_cache: bool = True,
     ) -> dict[str, Any]:
         if not ref_files or len(ref_files) > MAX_PEOPLE:
-            raise RemakeError("Загрузите от 1 до 3 портретных фото (ref_images)")
+            raise RemakeError(
+                "Загрузите от 1 до 3 портретных фото (ref_images)",
+                error_code="too_many_refs",
+            )
 
         clean_ext = (external_job_id or "").strip()[:128] or None
         if clean_ext:
@@ -1207,16 +1270,22 @@ class RemakeService:
             pids = [p.strip() for p in target_person_ids if p.strip()]
         else:
             if not detected_people:
-                raise RemakeError("В видео не найдено лиц для замены")
+                raise RemakeError("В видео не найдено лиц для замены", error_code="person_not_found")
             if len(ref_files) == 1:
                 pids = [str(detected_people[0]["person_id"])]
             else:
                 if len(detected_people) < len(ref_files):
-                    raise RemakeError("В видео найдено меньше персонажей, чем загружено портретов; укажите target_person_ids")
+                    raise RemakeError(
+                        "В видео найдено меньше персонажей, чем загружено портретов; укажите target_person_ids",
+                        error_code="too_many_refs",
+                    )
                 pids = [str(detected_people[i]["person_id"]) for i in range(len(ref_files))]
 
         if len(pids) != len(ref_files):
-            raise RemakeError("Количество target_person_ids должно совпадать с количеством фото")
+            raise RemakeError(
+                "Количество target_person_ids должно совпадать с количеством фото",
+                error_code="too_many_refs",
+            )
 
         targets: list[dict[str, str]] = []
         for idx, (fname, blob) in enumerate(ref_files):
@@ -1345,7 +1414,8 @@ class RemakeService:
 
             if incoming_stage == "failed":
                 job.stage = "failed"
-                job.error = str(data.get("error") or data.get("message") or "Ошибка рендера на LOKI")[:500]
+                job.error = str(data.get("error") or data.get("message") or "Ошибка рендера")[:500]
+                job.error_code = classify_remake_error_code(job.error)
                 job.ready_at = now
                 job.total_e2e_sec = round((now - job.clicked_at).total_seconds(), 2)
                 if job.client_webhook_url:
@@ -1391,6 +1461,11 @@ class RemakeService:
                 "elapsed_sec": job.total_e2e_sec,
                 "result_url": f"/api/v1/remake/jobs/{job.id}/result.mp4" if job.stage == "done" else None,
                 "error": job.error,
+                "error_code": (
+                    (job.error_code or classify_remake_error_code(job.error))
+                    if job.stage == "failed"
+                    else None
+                ),
             }
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
@@ -1447,6 +1522,7 @@ class RemakeService:
                 if job is not None and not job.result_r2_key:
                     job.stage = "failed"
                     job.error = f"Не удалось сохранить видео из LOKI: {exc}"[:500]
+                    job.error_code = classify_remake_error_code(job.error)
                     job.updated_at = datetime.now()
                     should_notify_partner = bool(job.client_webhook_url)
                     await session.commit()

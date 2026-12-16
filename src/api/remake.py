@@ -94,6 +94,16 @@ class ShortEdgeTier(IntEnum):
     p736 = 736
 
 
+ErrorCode = Literal["person_not_found", "too_many_refs", "moderation", "internal_error"]
+
+
+class ErrorResponseOut(BaseModel):
+    detail: str = Field(description="Human-readable error description.")
+    error_code: ErrorCode = Field(
+        description="Machine-readable error code: `person_not_found`, `too_many_refs`, `moderation`, or `internal_error`."
+    )
+
+
 class CostBreakdownOut(BaseModel):
     gpu_compute_usd: float = Field(default=0.0, description="Active GPU inference cost in USD.")
     gpu_boot_usd: float = Field(default=0.0, description="Cold container startup cost attributed to this job in USD.")
@@ -163,6 +173,10 @@ class JobResponse(BaseModel):
     status_url: str
     result_url: str | None = None
     error: str | None = None
+    error_code: ErrorCode | None = Field(
+        default=None,
+        description="Machine-readable error code when `stage == 'failed'`: `person_not_found`, `too_many_refs`, `moderation`, or `internal_error`.",
+    )
     created_at: Any
     ready_at: Any | None = None
 
@@ -480,6 +494,13 @@ Authorization: Bearer rk_...
 * **`use_cache`**: controls VLM prompt cache + 24h identical-render deduplication (`cache_hit: true`, `$0`). For a fresh generation on identical files, set BOTH `use_cache=false` **and** a new `seed` (default `seed` is fixed when omitted).
 * **Retention**: upstream inference scratch/result caches expire after `24 hours`; gateway object storage keeps uploaded sources, photos, analyses, avatars, and `result.mp4` persistently without auto-deletion.
 
+### Error Codes (`422` & `stage == "failed"`)
+Both `HTTP 422` responses and failed jobs (`GET /api/v1/remake/jobs/{job_id}` or `remake.failed` webhooks) include a machine-readable `error_code` field:
+* `person_not_found`: no target face detected in the clip or unknown `target_person_id`.
+* `too_many_refs`: fewer subjects detected than uploaded reference photos, >3 photos, or mismatched `target_person_ids` length.
+* `moderation`: rejected by safety moderation (no separate pre-moderation step; returned only on safety rejections).
+* `internal_error`: other validation or rendering failures.
+
 ### Webhook Signature (`X-Remake-Signature`)
 When `webhook_url` is set, `remake.completed` / `remake.failed` payloads are signed with HMAC-SHA256:
 
@@ -548,6 +569,9 @@ async def v1_health(remake: Remake) -> dict[str, Any]:
         "Uploads a source video (`.mp4`, `.mov`, `.webm`, `.m4v`), detects up to 3 largest and most "
         "frequent subjects (`person_1`..`person_3`), and returns an `analysis_id` for targeted swapping."
     ),
+    responses={
+        422: {"model": ErrorResponseOut, "description": "Validation error with machine-readable `error_code`."}
+    },
 )
 async def v1_analyze_upload(
     key: PartnerKey,
@@ -616,6 +640,9 @@ async def v1_get_subject_avatar(
         "Submit 1–3 reference portrait images (`ref_images` or `ref_image`) together with either "
         "`analysis_id` (+ optional `target_person_ids`) or a raw `video` file. Returns `202 Accepted`."
     ),
+    responses={
+        422: {"model": ErrorResponseOut, "description": "Domain validation error with machine-readable `error_code`."}
+    },
 )
 async def v1_create_job_upload(
     key: PartnerKey,
@@ -650,7 +677,10 @@ async def v1_create_job_upload(
 ) -> dict[str, Any]:
     uploads = list(ref_images or []) + ([ref_image] if ref_image is not None else [])
     if not (1 <= len(uploads) <= 3):
-        raise HTTPException(422, "Provide between 1 and 3 reference portrait files (ref_image or ref_images)")
+        raise RemakeError(
+            "Provide between 1 and 3 reference portrait files (ref_image or ref_images)",
+            error_code="too_many_refs",
+        )
 
     parsed_pids: list[str] | None = None
     if target_person_ids:
@@ -662,7 +692,7 @@ async def v1_create_job_upload(
                 loaded = _json.loads(raw)
                 parsed_pids = [str(x).strip() for x in loaded if str(x).strip()]
             except Exception:
-                raise HTTPException(422, "Invalid target_person_ids JSON") from None
+                raise RemakeError("Invalid target_person_ids JSON", error_code="internal_error") from None
         else:
             parsed_pids = [p.strip() for p in raw.split(",") if p.strip()]
     elif target_person_id:
@@ -672,7 +702,7 @@ async def v1_create_job_upload(
     for uf in uploads:
         blob = await uf.read(MAX_REF_IMAGE_BYTES + 1)
         if not blob:
-            raise HTTPException(422, "Empty reference image file")
+            raise RemakeError("Empty reference image file", error_code="internal_error")
         if len(blob) > MAX_REF_IMAGE_BYTES:
             raise HTTPException(413, "Reference image exceeds 15 MB limit")
         ref_blobs.append((uf.filename or "ref.jpg", blob))

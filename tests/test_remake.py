@@ -61,6 +61,7 @@ class FakeLokiClient(LokiClient):
 
     async def analyze_upload(self, video_bytes: bytes, filename: str, max_people: int = 3) -> dict:
         self.analyze_calls += 1
+        custom = getattr(self, "custom_people", None)
         return {
             "analysis_id": f"loki_a_{self.analyze_calls}",
             "width": 1280,
@@ -68,8 +69,9 @@ class FakeLokiClient(LokiClient):
             "fps": 24.0,
             "duration_sec": 12.5,
             "has_audio": True,
-            "people": getattr(self, "custom_people", None)
-            or [
+            "people": custom
+            if custom is not None
+            else [
                 {
                     "person_id": "person_1",
                     "label": "Мужчина в пиджаке",
@@ -360,6 +362,9 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
         assert all(p.startswith("/api/v1/remake") for p in paths)
         assert "est_cost_usd" in spec["components"]["schemas"]["JobResponse"]["properties"]
         assert "cost_breakdown" in spec["components"]["schemas"]["JobResponse"]["properties"]
+        assert "error_code" in spec["components"]["schemas"]["JobResponse"]["properties"]
+        err_schema = spec["components"]["schemas"]["ErrorResponseOut"]["properties"]["error_code"]
+        assert err_schema["enum"] == ["person_not_found", "too_many_refs", "moderation", "internal_error"]
         upload_rb = spec["paths"]["/api/v1/remake/jobs/upload"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
         upload_name = upload_rb["$ref"].split("/")[-1]
         upload_props = spec["components"]["schemas"][upload_name]["properties"]
@@ -528,6 +533,7 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
         # Partner job status exposes factual cost & telemetry for caller billing
         pj = anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h1).json()
         assert pj["stage"] == "done"
+        assert pj["error_code"] is None
         assert pj["est_cost_usd"] == 0.51
         assert pj["cost_breakdown"]["total_usd"] == 0.51
         assert pj["cost_finalized"] is False
@@ -596,6 +602,83 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
         assert len(row["ref_urls"]) == 1
         assert row["qa_rating"] == 1
 
-        # 7. Deactivating key rejects partner API calls with 401
+        # 7. Domain 422 errors & failed job status include machine-readable error_code
+        too_many_422 = anon_c.post(
+            "/api/v1/remake/jobs/upload",
+            headers=h1,
+            files=[
+                ("ref_images", ("f1.jpg", b"\xff\xd8\xff\xe0f1", "image/jpeg")),
+                ("ref_images", ("f2.jpg", b"\xff\xd8\xff\xe0f2", "image/jpeg")),
+            ],
+            data={"analysis_id": ana_id},
+        )
+        assert too_many_422.status_code == 422
+        assert too_many_422.json()["error_code"] == "too_many_refs"
+
+        four_refs_422 = anon_c.post(
+            "/api/v1/remake/jobs/upload",
+            headers=h1,
+            files=[("ref_images", (f"f{i}.jpg", b"\xff\xd8\xff\xe0fx", "image/jpeg")) for i in range(4)],
+            data={"analysis_id": ana_id},
+        )
+        assert four_refs_422.status_code == 422
+        assert four_refs_422.json()["error_code"] == "too_many_refs"
+
+        # 0 faces detected -> person_not_found 422
+        fake_loki.custom_people = []
+        ana0_id = anon_c.post(
+            "/api/v1/remake/analyses/upload",
+            headers=h1,
+            files={"video": ("empty.mp4", b"\x00\x00\x00\x18ftypmp42empty", "video/mp4")},
+        ).json()["id"]
+        no_face_422 = anon_c.post(
+            "/api/v1/remake/jobs/upload",
+            headers=h1,
+            files=[("ref_images", ("f1.jpg", b"\xff\xd8\xff\xe0f1", "image/jpeg"))],
+            data={"analysis_id": ana0_id},
+        )
+        assert no_face_422.status_code == 422
+        assert no_face_422.json()["error_code"] == "person_not_found"
+        fake_loki.custom_people = None
+
+        bad_target_422 = anon_c.post(
+            "/api/v1/remake/jobs/upload",
+            headers=h1,
+            files=[("ref_images", ("f1.jpg", b"\xff\xd8\xff\xe0f1", "image/jpeg"))],
+            data={"analysis_id": ana_id, "target_person_ids": "person_99"},
+        )
+        assert bad_target_422.status_code == 422
+        assert bad_target_422.json()["error_code"] == "person_not_found"
+
+        # Failed jobs map error -> error_code (moderation & internal_error)
+        for idx, (err_text, expected_code) in enumerate(
+            [
+                ("Content blocked by safety moderation policy", "moderation"),
+                ("ComfyUI CUDA OOM while rendering", "internal_error"),
+            ]
+        ):
+            fj = anon_c.post(
+                "/api/v1/remake/jobs/upload",
+                headers=h1,
+                files=[("ref_images", ("face.jpg", b"\xff\xd8\xff\xe0face", "image/jpeg"))],
+                data={"analysis_id": ana_id, "target_person_ids": "person_1", "external_job_id": f"fail-{idx}"},
+            )
+            assert fj.status_code == 202
+            f_id = fj.json()["job_id"]
+            f_loki_id = asyncio.run(app.state.remake.get_job(f_id))["loki_job_id"]
+            wh_fail = json.dumps(
+                {"job_id": f_loki_id, "external_job_id": f_id, "stage": "failed", "error": err_text}
+            ).encode("utf-8")
+            wh_sig = "sha256=" + hmac.new(b"whsec_test_secret", wh_fail, hashlib.sha256).hexdigest()
+            assert anon_c.post(
+                "/api/webhooks/loki",
+                content=wh_fail,
+                headers={"X-Loki-Signature": wh_sig, "Content-Type": "application/json"},
+            ).status_code == 200
+            f_status = anon_c.get(f"/api/v1/remake/jobs/{f_id}", headers=h1).json()
+            assert f_status["stage"] == "failed"
+            assert f_status["error_code"] == expected_code
+
+        # 8. Deactivating key rejects partner API calls with 401
         assert admin_c.patch(f"/api/remake/api-keys/{k1['id']}", json={"is_active": False}).status_code == 200
         assert anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h1).status_code == 401
