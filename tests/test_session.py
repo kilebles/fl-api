@@ -220,12 +220,12 @@ async def test_image_quota_pauses_only_images(tmp_path: Path):
     with pytest.raises(ImageQuotaError):
         await session.make_image(0, "p", tmp_path / "x.jpg")
 
-    assert models_tried == ["BELUGA", "GEM_PIX_2"]
+    assert models_tried == ["BELUGA", "BELUGA_THINKING_MED"]
     assert not session.can_make_images() and session.can_make_videos() and manager.rotations == 0
     await session.close()
 
 
-async def test_image_quota_falls_back_from_beluga_to_nano_banana_pro(tmp_path: Path):
+async def test_image_quota_falls_back_from_beluga_to_nano_banana_3(tmp_path: Path):
     session, manager, _ = await _session(tmp_path, 1, [])
     models_tried: list[str | None] = []
 
@@ -247,8 +247,8 @@ async def test_image_quota_falls_back_from_beluga_to_nano_banana_pro(tmp_path: P
     out2 = await session.make_image(1, "p2", tmp_path / "2.jpg")
 
     assert out1.exists() and out2.exists()
-    # First call hits BELUGA quota and switches to GEM_PIX_2; second call goes straight to GEM_PIX_2!
-    assert models_tried == ["BELUGA", "GEM_PIX_2", "GEM_PIX_2"]
+    # First call hits BELUGA quota and switches to BELUGA_THINKING_MED; second call goes straight to BELUGA_THINKING_MED!
+    assert models_tried == ["BELUGA", "BELUGA_THINKING_MED", "BELUGA_THINKING_MED"]
     assert session.can_make_images() and manager.rotations == 0
     await session.close()
 

@@ -473,7 +473,7 @@ class AccountSession:
     ) -> Path:
         """Generate one image and save it as `dest`.
 
-        Tries configured image models in order (BELUGA = Nano Banana 2.1 -> GEM_PIX_2 = Nano Banana Pro):
+        Tries configured image models in order (BELUGA = Nano Banana 2.1 -> BELUGA_THINKING_MED = Nano Banana 3):
         when one model hits its per-model daily quota, the session immediately switches to the next.
         With `reference` / `references` up to 4 avatar angle pictures are uploaded once per project
         and passed as `imageInputs`, locking identity across angles.
