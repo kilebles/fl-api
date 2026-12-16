@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from src.infographics.categories import CATEGORY_IDS, DEFAULT_CATEGORIES, parse_categories
-from src.infographics.config import get_settings
+from src.infographics.config import build_asker, get_settings
 from src.infographics.models import PersonalityEntry
 from src.infographics.services.biography import WikipediaBiographyLookupService
 from src.infographics.services.downloader import HttpImageDownloaderService
@@ -28,6 +28,7 @@ from src.infographics.services.wikimedia import (
 
 def _build_pipeline() -> ScenarioPipeline:
     settings = get_settings()
+    asker = build_asker(settings)
     resolver = WikidataResolver()
 
     # Wikidata's curated portrait (P18) + dedicated Commons category (P373)
@@ -45,15 +46,15 @@ def _build_pipeline() -> ScenarioPipeline:
             fallback=CommonsSearchService(),
             canonical_name=canonical_name,
         ),
-        relevance=GeminiImageRelevanceService(settings.google),
+        relevance=GeminiImageRelevanceService(asker),
     )
     return ScenarioPipeline(
         parser=DocxScenarioParserService(),
-        detector=GeminiPersonalityDetectorService(settings.google),
+        detector=GeminiPersonalityDetectorService(asker),
         biography=WikipediaBiographyLookupService(resolver),
         image_pool=PersonalityImagePool(search),
         downloader=HttpImageDownloaderService(),
-        selector=GeminiImageSelectionService(settings.google),
+        selector=GeminiImageSelectionService(asker),
     )
 
 

@@ -80,9 +80,14 @@ class Settings(BaseSettings):
     prompt_template_model: str = Field(default="gemini-2.5-flash", description="Model that extracts templates from briefs")
     prompt_parallel_runs: int = Field(default=2, description="Prompt generation runs at once")
     infographics_model: str = Field(default="gemini-2.5-flash", description="Gemini model of the infographics pipeline")
+    infographics_llm: str = Field(default="cli", description="Card pipeline models: cli — agy by subscription only; api — the paid Gemini API (on purpose only)")
+    infographics_cli_model: str = Field(default="gemini-4-neon-low", description="agy model of the card pipeline")
+    agy_path: str = Field(default="", description="Antigravity CLI (agy) binary; empty — PATH and the usual places")
     renderer_dir: Path = Field(default=Path("renderer"), description="Remotion project that renders infographic cards")
     render_concurrency: int | None = Field(default=None, description="Chrome tabs per render (None = Remotion default; 1 on a small server)")
     infographics_parallel_runs: int = Field(default=2, description="Infographic runs at once (search one at a time, renders share the tabs)")
+    gpu_cards: bool = Field(default=True, description="Card renders go to the GPU worker (render-pc) when one with `cards` is online")
+    gpu_cards_claim_wait: float = Field(default=1800, description="Seconds a card job may wait for the GPU worker before the server renders it")
 
     # Web API & Auth
     api_token: str = Field(default="", description="Bearer token for internal/service API access; empty disables token auth")
@@ -183,11 +188,11 @@ class Settings(BaseSettings):
     )
     image_model_name: str = Field(
         default="BELUGA",
-        description="Primary image model for flowMedia:batchGenerateImages; BELUGA = Nano Banana 2.1, GEM_PIX_2 = Nano Banana Pro",
+        description="Primary image model for flowMedia:batchGenerateImages; BELUGA = Nano Banana 2.1, BELUGA_THINKING_MED = Nano Banana 3",
     )
     image_model_names: Annotated[list[str], NoDecode] = Field(
-        default=["BELUGA", "GEM_PIX_2"],
-        description="Ordered image models tried per account (BELUGA = Nano Banana 2.1, GEM_PIX_2 = Nano Banana Pro); switches on per-model quota/404",
+        default=["BELUGA", "BELUGA_THINKING_MED"],
+        description="Ordered image models tried per account (BELUGA = Nano Banana 2.1, BELUGA_THINKING_MED = Nano Banana 3); switches on per-model quota/404",
     )
 
     @property

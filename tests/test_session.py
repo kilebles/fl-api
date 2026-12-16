@@ -220,12 +220,12 @@ async def test_image_quota_pauses_only_images(tmp_path: Path):
     with pytest.raises(ImageQuotaError):
         await session.make_image(0, "p", tmp_path / "x.jpg")
 
-    assert models_tried == ["BELUGA", "GEM_PIX_2"]
+    assert models_tried == ["BELUGA", "BELUGA_THINKING_MED"]
     assert not session.can_make_images() and session.can_make_videos() and manager.rotations == 0
     await session.close()
 
 
-async def test_image_quota_falls_back_from_beluga_to_nano_banana_pro(tmp_path: Path):
+async def test_image_quota_falls_back_from_beluga_to_nano_banana_3(tmp_path: Path):
     session, manager, _ = await _session(tmp_path, 1, [])
     models_tried: list[str | None] = []
 
@@ -247,8 +247,8 @@ async def test_image_quota_falls_back_from_beluga_to_nano_banana_pro(tmp_path: P
     out2 = await session.make_image(1, "p2", tmp_path / "2.jpg")
 
     assert out1.exists() and out2.exists()
-    # First call hits BELUGA quota and switches to GEM_PIX_2; second call goes straight to GEM_PIX_2!
-    assert models_tried == ["BELUGA", "GEM_PIX_2", "GEM_PIX_2"]
+    # First call hits BELUGA quota and switches to BELUGA_THINKING_MED; second call goes straight to BELUGA_THINKING_MED!
+    assert models_tried == ["BELUGA", "BELUGA_THINKING_MED", "BELUGA_THINKING_MED"]
     assert session.can_make_images() and manager.rotations == 0
     await session.close()
 
@@ -442,3 +442,21 @@ async def test_start_and_end_frame_interpolation_and_cohort_fallback(tmp_path: P
     assert sub2.media_id == "v-interp"
     assert [c["model_key"] for c in interp_calls] == ["veo_3_1_interpolation_lite"]
     await session.close()
+
+
+async def test_job_image_model_replaces_the_configured_models(tmp_path):
+    """A job's own image model (fl-montage: Nano Banana 3) is the only one its images may use: an account without it
+    stops taking this job's images instead of quietly drawing them with the default model."""
+    from src.dolphin import cooldowns
+
+    session, manager, _ = await _session(tmp_path, 1, [])
+    did = manager.current.dolphin_id
+    assert session.image_models == session._settings.image_models
+    session.job_image_model = "BELUGA_THINKING_MED"
+    assert session.image_models == ["BELUGA_THINKING_MED"] and session.can_make_images()
+    with pytest.raises(ImageQuotaError):
+        session._switch_or_raise_image_quota(1, manager.current, "BELUGA_THINKING_MED", _error(429), "quota reached")
+    assert not session.can_make_images()
+    session.job_image_model = None
+    assert session.can_make_images()
+    cooldowns.reset_image_cooldown(did, model="BELUGA_THINKING_MED")

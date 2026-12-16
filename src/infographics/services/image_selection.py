@@ -3,14 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
-from google import genai
-from google.genai import types
 from pydantic import BaseModel
 
 from src.infographics.categories import CATEGORIES
-from src.infographics.config import GoogleAISettings
 from src.infographics.models import ImageCandidate
-from src.infographics.services.gemini_retry import call_with_retry
+from src.infographics.services.llm import JsonAsker
 
 _INSTRUCTION = """You are choosing the single best image to represent {name} —
 {subject_noun} from history — for a historical documentary/infographic video.
@@ -35,11 +32,6 @@ namesake when the paragraph is about a medieval one):
 """
 
 
-def _guess_mime_type(data: bytes) -> str:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    return "image/jpeg"
-
 
 class _Selection(BaseModel):
     best_index: int | None = None
@@ -62,9 +54,8 @@ class GeminiImageSelectionService:
     of settling for whichever candidate happened to be tried first.
     """
 
-    def __init__(self, settings: GoogleAISettings) -> None:
-        self._client = genai.Client(api_key=settings.api_key)
-        self._model = settings.model
+    def __init__(self, asker: JsonAsker) -> None:
+        self._ask = asker
 
     def pick_best(
         self,
@@ -78,36 +69,16 @@ class GeminiImageSelectionService:
 
         spec = CATEGORIES.get(category, CATEGORIES["people"])
         context_block = _CONTEXT.format(name=name, paragraph=context) if context else ""
-        contents: list[object] = [
-            _INSTRUCTION.format(
-                name=name,
-                subject_noun=spec.subject_noun,
-                image_rules=spec.image_rules,
-                count=len(candidates),
-                last=len(candidates) - 1,
-                context=context_block,
-            )
-        ]
-        for index, (_, path) in enumerate(candidates):
-            data = path.read_bytes()
-            contents.append(f"Image {index}:")
-            contents.append(types.Part.from_bytes(data=data, mime_type=_guess_mime_type(data)))
-
-        response = call_with_retry(
-            lambda: self._client.models.generate_content(
-                model=self._model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    # Picking the best portrait is a judgment call, not
-                    # creative generation — keep it deterministic across
-                    # identical calls.
-                    temperature=0.0,
-                    response_mime_type="application/json",
-                    response_schema=_Selection,
-                ),
-            )
+        prompt = _INSTRUCTION.format(
+            name=name,
+            subject_noun=spec.subject_noun,
+            image_rules=spec.image_rules,
+            count=len(candidates),
+            last=len(candidates) - 1,
+            context=context_block,
         )
-        parsed = _Selection.model_validate_json(response.text)
+        # Picking the best portrait is a judgment call, not creative generation — deterministic where the way allows.
+        parsed = self._ask.ask(prompt, _Selection, images=[path for _, path in candidates], temperature=0.0)
         if parsed.best_index is None or not (0 <= parsed.best_index < len(candidates)):
             return None
         return candidates[parsed.best_index][0]

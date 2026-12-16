@@ -139,6 +139,7 @@ class AccountSession:
         self._rotation_lock = asyncio.Lock()
         self._generate_lock = asyncio.Lock()
         self._stop_generations = False
+        self.job_image_model: str | None = None
         self._successful_generations = 0
         self._consecutive_403s = 0
         self._consecutive_429s = 0
@@ -177,11 +178,17 @@ class AccountSession:
     def cooldown_remaining(self) -> float:
         return cooldowns.cooldown_remaining(self._manager.current.dolphin_id)
 
+    @property
+    def image_models(self) -> list[str]:
+        """Image models this session may use now: the running job's own model (`job_image_model`, no fallback) or the
+        configured ones."""
+        return [self.job_image_model] if self.job_image_model else self._settings.image_models
+
     def can_make_images(self) -> bool:
         did = self._manager.current.dolphin_id
         return (
             cooldowns.cooldown_remaining(did) <= 0
-            and cooldowns.pick_image_model(did, self._settings.image_models) is not None
+            and cooldowns.pick_image_model(did, self.image_models) is not None
         )
 
     def can_make_videos(self) -> bool:
@@ -466,7 +473,7 @@ class AccountSession:
     ) -> Path:
         """Generate one image and save it as `dest`.
 
-        Tries configured image models in order (BELUGA = Nano Banana 2.1 -> GEM_PIX_2 = Nano Banana Pro):
+        Tries configured image models in order (BELUGA = Nano Banana 2.1 -> BELUGA_THINKING_MED = Nano Banana 3):
         when one model hits its per-model daily quota, the session immediately switches to the next.
         With `reference` / `references` up to 4 avatar angle pictures are uploaded once per project
         and passed as `imageInputs`, locking identity across angles.
@@ -483,7 +490,7 @@ class AccountSession:
         async def call(token: str, proxy_url: str | None) -> list[str]:
             async with self._generate_lock:
                 did = self._manager.current.dolphin_id
-                model_name = cooldowns.pick_image_model(did, self._settings.image_models)
+                model_name = cooldowns.pick_image_model(did, self.image_models)
                 if model_name is None:
                     raise ImageQuotaError(f"[{index}] all image models on cooldown on {self.name}")
                 used_model[0] = model_name
@@ -713,8 +720,10 @@ class AccountSession:
         cause: str,
     ) -> float:
         """Mark `image_model` unavailable on `account`; retry immediately if a fallback model is free."""
-        models = self._settings.image_models
-        cooldowns.mark_image_cooldown(account.dolphin_id, account.name, model=image_model, models=models)
+        models = self.image_models
+        # a job's own model pauses alone: the account keeps drawing other jobs' images with the configured models
+        pool = [*models, *self._settings.image_models] if self.job_image_model else models
+        cooldowns.mark_image_cooldown(account.dolphin_id, account.name, model=image_model, models=pool)
         if cooldowns.pick_image_model(account.dolphin_id, models) is not None:
             return 0.0
         raise ImageQuotaError(f"[{index}] image {cause} across all models ({models}) on {account.name}") from err
