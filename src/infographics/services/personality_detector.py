@@ -2,14 +2,11 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 
 from src.infographics.categories import CATEGORIES
-from src.infographics.config import GoogleAISettings
 from src.infographics.models import PersonalityMention, ScenarioParagraph
-from src.infographics.services.gemini_retry import call_with_retry
+from src.infographics.services.llm import JsonAsker
 
 _INSTRUCTION = """You are analyzing paragraphs from a historical narrative scenario.
 For each paragraph, return every subject that clears the bar for one of the
@@ -55,9 +52,8 @@ class PersonalityDetectorService(Protocol):
 
 
 class GeminiPersonalityDetectorService:
-    def __init__(self, settings: GoogleAISettings) -> None:
-        self._client = genai.Client(api_key=settings.api_key)
-        self._model = settings.model
+    def __init__(self, asker: JsonAsker) -> None:
+        self._ask = asker
 
     def detect(
         self, paragraphs: list[ScenarioParagraph], categories: list[str]
@@ -66,22 +62,14 @@ class GeminiPersonalityDetectorService:
         category_block = "\n\n".join(
             f"[{CATEGORIES[c].id}]\n{CATEGORIES[c].detect_rules}" for c in categories
         )
-
-        response = call_with_retry(
-            lambda: self._client.models.generate_content(
-                model=self._model,
-                contents=_INSTRUCTION.format(
-                    paragraphs=body,
-                    categories=category_block,
-                    category_ids=", ".join(f'"{c}"' for c in categories),
-                ),
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=_DetectionResponse,
-                ),
-            )
+        parsed = self._ask.ask(
+            _INSTRUCTION.format(
+                paragraphs=body,
+                categories=category_block,
+                category_ids=", ".join(f'"{c}"' for c in categories),
+            ),
+            _DetectionResponse,
         )
-        parsed = _DetectionResponse.model_validate_json(response.text)
 
         return [
             PersonalityMention(
