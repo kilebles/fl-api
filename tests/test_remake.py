@@ -356,8 +356,23 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
         paths = set(spec["paths"].keys())
         assert "/api/v1/remake/jobs/upload" in paths
         assert "/api/v1/remake/analyses/upload" in paths
+        assert "/api/v1/remake/analyses/{analysis_id}/people/{person_id}.jpg" in paths
         assert all(p.startswith("/api/v1/remake") for p in paths)
-        assert "est_cost_usd" not in json.dumps(spec)
+        assert "est_cost_usd" in spec["components"]["schemas"]["JobResponse"]["properties"]
+        assert "cost_breakdown" in spec["components"]["schemas"]["JobResponse"]["properties"]
+        upload_rb = spec["paths"]["/api/v1/remake/jobs/upload"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
+        upload_name = upload_rb["$ref"].split("/")[-1]
+        upload_props = spec["components"]["schemas"][upload_name]["properties"]
+        short_edge_schema = upload_props["short_edge"]
+        if "$ref" in short_edge_schema:
+            se_ref = short_edge_schema["$ref"].split("/")[-1]
+            short_edge_enum = spec["components"]["schemas"][se_ref].get("enum")
+        else:
+            short_edge_enum = short_edge_schema.get("enum") or next(
+                (item.get("enum") for item in short_edge_schema.get("anyOf", []) if "enum" in item),
+                None,
+            )
+        assert short_edge_enum == [480, 736]
 
         spec_no_servers = {k: v for k, v in spec.items() if k != "servers"}
         combined_text = (json.dumps(spec_no_servers) + "\n" + docs_res.text).lower()
@@ -416,6 +431,20 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
         assert p_ana.status_code == 201, p_ana.text
         ana_id = p_ana.json()["id"]
         assert "loki_analysis_id" not in p_ana.json()
+        expected_av_url = f"/api/v1/remake/analyses/{ana_id}/people/person_1.jpg"
+        assert p_ana.json()["people"][0]["avatar_url"] == expected_av_url
+        av_res = anon_c.get(expected_av_url, headers=h1)
+        assert av_res.status_code == 200
+        assert av_res.headers["content-type"].startswith("image/jpeg")
+        assert anon_c.get(expected_av_url, headers=h2).status_code == 404
+
+        bad_se = anon_c.post(
+            "/api/v1/remake/jobs/upload",
+            headers=h1,
+            files=[("ref_images", ("face.jpg", b"\xff\xd8\xff\xe0face", "image/jpeg"))],
+            data={"analysis_id": ana_id, "target_person_ids": "person_1", "short_edge": "720"},
+        )
+        assert bad_se.status_code == 422
 
         p_job = anon_c.post(
             "/api/v1/remake/jobs/upload",
@@ -424,10 +453,12 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
             data={
                 "analysis_id": ana_id,
                 "target_person_ids": "person_1",
+                "short_edge": "480",
                 "external_job_id": "acme-ext-1",
             },
         )
         assert p_job.status_code == 202, p_job.text
+        assert p_job.json()["short_edge"] == 480
         job_id = p_job.json()["job_id"]
         assert p_job.json()["deduplicated"] is False
 
@@ -494,11 +525,12 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
                 break
             time.sleep(0.05)
 
-        # Partner job status & result.mp4 must NEVER leak internal Modal cost
+        # Partner job status exposes factual cost & telemetry for caller billing
         pj = anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h1).json()
         assert pj["stage"] == "done"
-        assert "est_cost_usd" not in pj
-        assert "cost_breakdown" not in pj
+        assert pj["est_cost_usd"] == 0.51
+        assert pj["cost_breakdown"]["total_usd"] == 0.51
+        assert pj["cost_finalized"] is False
         dl = anon_c.get(f"/api/v1/remake/jobs/{job_id}/result.mp4", headers=h1)
         assert dl.status_code == 200
         assert dl.content.startswith(b"\x00\x00\x00\x18ftypmp42")
@@ -537,6 +569,11 @@ def test_partner_b2b_api_keys_docs_isolation_qa_and_factual_cost(tmp_path: Path)
             await app.state.remake.poll_active_jobs_once()
 
         asyncio.run(_reconcile_test())
+
+        pj_final = anon_c.get(f"/api/v1/remake/jobs/{job_id}", headers=h1).json()
+        assert pj_final["est_cost_usd"] == 0.644
+        assert pj_final["gpu_idle_sec"] == 60.0
+        assert pj_final["cost_finalized"] is True
 
         # 6. Admin QA rating + analytics table with per-company breakdown & filter
         qa_res = admin_c.patch(

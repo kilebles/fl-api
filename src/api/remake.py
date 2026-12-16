@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from enum import IntEnum
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -88,10 +89,31 @@ class RemakeJobQaIn(BaseModel):
     qa_note: str | None = Field(default=None, max_length=500)
 
 
+class ShortEdgeTier(IntEnum):
+    p480 = 480
+    p736 = 736
+
+
+class CostBreakdownOut(BaseModel):
+    gpu_compute_usd: float = Field(default=0.0, description="Active GPU inference cost in USD.")
+    gpu_boot_usd: float = Field(default=0.0, description="Cold container startup cost attributed to this job in USD.")
+    gpu_idle_usd: float = Field(default=0.0, description="Post-job container scaledown idle tail cost (up to 60s) in USD.")
+    cpu_usd: float = Field(default=0.0, description="CPU preprocessing/analysis cost in USD.")
+    vlm_usd: float = Field(default=0.0, description="VLM prompting cost in USD.")
+    total_usd: float = Field(default=0.0, description="Total compute cost in USD (0.0 on cache hit).")
+
+
 class DetectedSubject(BaseModel):
     person_id: str = Field(description="Identifier of the detected person (`person_1`..`person_3`).")
     label: str = Field(description="Human-readable label describing the person.")
     description_en: str = Field(description="English scene description.")
+    avatar_url: str | None = Field(
+        default=None,
+        description=(
+            "Authenticated endpoint returning the 384x384 JPEG preview avatar "
+            "(`GET /api/v1/remake/analyses/{analysis_id}/people/{person_id}.jpg`, Bearer token required)."
+        ),
+    )
     appearances: int = Field(description="Number of sampled frames where the person appears.")
     screen_time_ratio: float = Field(description="Fraction of sampled frames with this person (0..1).")
     bbox: list[float] = Field(default_factory=list, description="Normalized bounding box `[x, y, w, h]`.")
@@ -114,7 +136,7 @@ class JobResponse(BaseModel):
     external_job_id: str | None = Field(default=None, description="Caller idempotency key.")
     analysis_id: str | None = None
     preset: str = Field(description="Resolved inference preset (`fusion_4st` or `v11_8st`).")
-    short_edge: int = Field(description="Target shorter side resolution (`480` or `736`).")
+    short_edge: Literal[480, 736] = Field(description="Target shorter side resolution (`480` or `736`).")
     stage: str = Field(
         description="Current stage: `queued`, `preprocessing`, `prompting`, `rendering`, `downloading`, `done`, or `failed`."
     )
@@ -124,6 +146,18 @@ class JobResponse(BaseModel):
     duration_sec: float | None = None
     output_mb: float | None = None
     elapsed_sec: float | None = None
+    est_cost_usd: float | None = Field(
+        default=None,
+        description="Factual compute cost in USD (`0.0` on cache hit). Updated once `cost_finalized` becomes `true`.",
+    )
+    gpu_active_sec: float | None = Field(default=None, description="Active GPU execution time in seconds.")
+    gpu_boot_sec: float | None = Field(default=None, description="Cold-start GPU boot time attributed to this job in seconds.")
+    gpu_idle_sec: float | None = Field(default=None, description="Post-render idle scaledown tail attributed to this job in seconds.")
+    cost_breakdown: CostBreakdownOut | None = Field(default=None, description="Component-level USD cost breakdown.")
+    cost_finalized: bool = Field(
+        default=False,
+        description="`true` once any post-job container scaledown idle tail (~60–90s after `done`) has been reconciled.",
+    )
     cache_hit: bool = False
     deduplicated: bool = False
     status_url: str
@@ -417,16 +451,34 @@ Video character swap inference API (`minimax3`, 1–3 subjects, `736p` / `480p`)
 Authorization: Bearer rk_...
 ```
 
-### Flow
-1. *(Optional)* `POST /api/v1/remake/analyses/upload` — upload source clip, detect up to 3 main subjects (`person_1`..`person_3`), get `analysis_id`.
-2. `POST /api/v1/remake/jobs/upload` — send 1–3 reference images (`ref_images` or `ref_image`) with `analysis_id` (+ optional `target_person_ids`) or raw `video`. Returns `202` with `job_id`.
-3. `GET /api/v1/remake/jobs/{job_id}` — poll until `stage == "done"` (or pass `webhook_url`).
+### Flow (Submit + Polling or Webhook)
+1. *(Optional)* `POST /api/v1/remake/analyses/upload` — upload source clip, detect up to 3 main subjects (`person_1`..`person_3`, ranked by face size × screen time), get `analysis_id` + preview `avatar_url`s (`~3–8s`).
+2. `POST /api/v1/remake/jobs/upload` — send 1–3 reference portraits (`ref_images` or `ref_image`) with `analysis_id` (+ optional `target_person_ids`) or raw `video`. Returns `202` with `job_id`.
+3. `GET /api/v1/remake/jobs/{job_id}` — poll every `5–10s` until `stage == "done"` or `"failed"` (polling is CPU/DB-only; `webhook_url` is optional).
 4. `GET /api/v1/remake/jobs/{job_id}/result.mp4` — download MP4.
 
-### Options
-* `preset`: `auto` (`fusion_4st` for 1 subject, `v11_8st` for 2–3), `fusion_4st`, `v11_8st`
-* `short_edge`: `736` (default) or `480`
-* `external_job_id`: idempotency key (`deduplicated: true` on retry)
+### Input Limits & Normalization
+* **Video**: `.mp4`, `.mov`, `.webm`, `.m4v`, max **80 MB**. Any ffmpeg-decodable codec/fps/resolution; normalized internally to `24 fps` CFR and rounded to multiples of `32` px (`short_edge`: `736` or `480`; upscaled if source shorter side is smaller; max pixel area `736×1280` / `480×832`). Aspect ratio clamped to `1:2.31..2.31:1`; black letterbox bars auto-cropped.
+* **Duration**: clips longer than `14.375s` (`345 frames @ 24fps`) are automatically trimmed to `14.375s`; clips shorter than `3.75s` (`90f`) are padded internally during inference and trimmed back to original duration.
+* **Reference Photos**: `1–3` files (`.jpg`, `.jpeg`, `.png`, `.webp`), max **15 MB** each, min side `>= 32px` (recommended `>= 512px`, single clear face). EXIF rotation is corrected and head+hair are auto-cropped (if multiple faces appear in a photo, the largest face is picked).
+* **Output**: aspect ratio matches the active frame (`div32`); original audio is preserved as AAC `192 kbps` (trimmed if video exceeded `14.375s`; silent inputs produce silent MP4).
+
+### Subject Selection
+* **No `analysis_id`, 1 photo**: runs auto-analysis and replaces the most prominent subject (`people[0]`). Returns `422` if no faces are found.
+* **2–3 photos without `target_person_ids`**: mapped in `people[0..N-1]` prominence order (`422` if fewer faces are detected than uploaded portraits).
+* **`target_person_ids`**: comma-separated (`person_1,person_2`) or JSON list (`["person_1","person_2"]`); order strictly matches `ref_images`.
+* **Avatars**: fetch 384×384 previews via `GET /api/v1/remake/analyses/{analysis_id}/people/{person_id}.jpg` with the same Bearer token.
+
+### Concurrency, Timeouts & Cost Tracking
+* **Presets**: `auto` (`fusion_4st` 4-step for 1 subject; `v11_8st` 8-step for 2–3), `fusion_4st`, `v11_8st`.
+* **Concurrency & Queue**: up to `20` parallel GPU workers; excess jobs queue automatically (no `429` overflow error).
+* **Cold start**: `~40–70s` when scaling from zero; warm containers start immediately. Execution timeout is `30 min` (`1800s`); a `35 min` client timeout gives clean margin.
+* **Cost telemetry**: `GET /api/v1/remake/jobs/{job_id}` exposes `est_cost_usd`, `gpu_active_sec`, `gpu_boot_sec`, `gpu_idle_sec`, `cost_breakdown`, and `cost_finalized` (`true` ~60–90s after `done`).
+
+### Caching, Retries & Retention
+* **`external_job_id`**: persistent per API key. Repeating the same `external_job_id` always returns the original job (`deduplicated: true`) even if it `failed` or parameters differ — pass a new `external_job_id` (e.g. `id:retry2`) for retries.
+* **`use_cache`**: controls VLM prompt cache + 24h identical-render deduplication (`cache_hit: true`, `$0`). For a fresh generation on identical files, set BOTH `use_cache=false` **and** a new `seed` (default `seed` is fixed when omitted).
+* **Retention**: upstream inference scratch/result caches expire after `24 hours`; gateway object storage keeps uploaded sources, photos, analyses, avatars, and `result.mp4` persistently without auto-deletion.
 
 ### Webhook Signature (`X-Remake-Signature`)
 When `webhook_url` is set, `remake.completed` / `remake.failed` payloads are signed with HMAC-SHA256:
@@ -519,9 +571,7 @@ async def v1_analyze_upload(
         raise HTTPException(503, "Inference backend unavailable") from None
     except LokiApiError as exc:
         raise HTTPException(502, f"Upstream render error ({exc.status_code}): {exc.detail}") from None
-    ana.pop("loki_analysis_id", None)
-    ana.pop("source_url", None)
-    return ana
+    return remake.serialize_partner_analysis(ana)
 
 
 @remake_partner_router.get(
@@ -532,6 +582,28 @@ async def v1_analyze_upload(
 )
 async def v1_get_analysis(analysis_id: str, key: PartnerKey, remake: Remake) -> dict[str, Any]:
     return await remake.get_partner_analysis(analysis_id, api_key_id=key.id)
+
+
+@remake_partner_router.get(
+    "/analyses/{analysis_id}/people/{person_id}.jpg",
+    operation_id="getSubjectAvatar",
+    summary="Download detected subject preview JPEG",
+    description="Returns the 384x384 cropped JPEG portrait preview for a detected `person_id`.",
+    responses={
+        200: {
+            "content": {"image/jpeg": {"schema": {"type": "string", "format": "binary"}}},
+            "description": "384x384 subject preview JPEG.",
+        }
+    },
+)
+async def v1_get_subject_avatar(
+    analysis_id: str,
+    person_id: str,
+    key: PartnerKey,
+    remake: Remake,
+) -> Response:
+    img_bytes = await remake.get_partner_avatar_bytes(analysis_id, person_id, api_key_id=key.id)
+    return Response(content=img_bytes, media_type="image/jpeg")
 
 
 @remake_partner_router.post(
@@ -556,14 +628,26 @@ async def v1_create_job_upload(
     target_person_ids: str | None = Form(default=None),
     title: str | None = Form(default=None),
     preset: Literal["auto", "fusion_4st", "v11_8st"] = Form(default="auto"),
-    short_edge: int = Form(default=736),
-    seed: int | None = Form(default=None, ge=0, le=2_147_483_647),
+    short_edge: ShortEdgeTier = Form(
+        default=ShortEdgeTier.p736,
+        description="Target shorter side in pixels (`480` fast or `736` HD). Upscaled if source is smaller.",
+    ),
+    seed: int | None = Form(
+        default=None,
+        ge=0,
+        le=2_147_483_647,
+        description="Deterministic RNG seed. Pass a new seed together with `use_cache=false` to get a different variation.",
+    ),
     webhook_url: str | None = Form(default=None),
-    external_job_id: str | None = Form(default=None),
-    use_cache: bool = Form(default=True),
+    external_job_id: str | None = Form(
+        default=None,
+        description="Caller idempotency key. Repeated requests return the existing job even if it failed; pass a fresh key on retry.",
+    ),
+    use_cache: bool = Form(
+        default=True,
+        description="Enable VLM prompt cache + 24h identical-render deduplication (`cache_hit: true`).",
+    ),
 ) -> dict[str, Any]:
-    if short_edge not in (480, 736):
-        raise HTTPException(422, "short_edge must be 480 or 736")
     uploads = list(ref_images or []) + ([ref_image] if ref_image is not None else [])
     if not (1 <= len(uploads) <= 3):
         raise HTTPException(422, "Provide between 1 and 3 reference portrait files (ref_image or ref_images)")
@@ -604,7 +688,7 @@ async def v1_create_job_upload(
             target_person_ids=parsed_pids,
             title=title,
             preset=preset,
-            short_edge=short_edge,
+            short_edge=int(short_edge),
             seed=seed,
             webhook_url=webhook_url,
             external_job_id=external_job_id,

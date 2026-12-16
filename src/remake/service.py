@@ -487,8 +487,30 @@ class RemakeService:
         }
 
     @staticmethod
+    def serialize_partner_analysis(data: dict[str, Any]) -> dict[str, Any]:
+        """Serialize analysis metadata for external API callers without upstream details."""
+        out = dict(data)
+        out.pop("loki_analysis_id", None)
+        out.pop("source_url", None)
+        ana_id = str(out.get("id") or "")
+        people: list[dict[str, Any]] = []
+        for p in out.get("people") or []:
+            if not isinstance(p, dict):
+                continue
+            item = dict(p)
+            pid = str(item.get("person_id") or "")
+            item["avatar_url"] = (
+                f"/api/v1/remake/analyses/{ana_id}/people/{pid}.jpg"
+                if item.get("avatar_url") and ana_id and pid
+                else None
+            )
+            people.append(item)
+        out["people"] = people
+        return out
+
+    @staticmethod
     def serialize_partner_job(job: RemakeJobRecord, *, deduplicated: bool | None = None) -> dict[str, Any]:
-        """Serialize job status for external B2B API callers without leaking internal Modal costs."""
+        """Serialize job status and factual compute cost telemetry for external API callers."""
         is_done = job.stage == "done" and bool(job.result_r2_key)
         return {
             "job_id": job.id,
@@ -503,6 +525,12 @@ class RemakeService:
             "duration_sec": job.duration_sec,
             "output_mb": job.output_mb,
             "elapsed_sec": job.total_e2e_sec,
+            "est_cost_usd": job.est_cost_usd,
+            "gpu_active_sec": job.gpu_active_sec,
+            "gpu_boot_sec": job.gpu_boot_sec,
+            "gpu_idle_sec": job.gpu_idle_sec,
+            "cost_breakdown": _parse_cost_breakdown(job.cost_breakdown_json),
+            "cost_finalized": bool(job.cost_finalized),
             "cache_hit": bool(job.cache_hit),
             "deduplicated": bool(job.deduplicated) if deduplicated is None else deduplicated,
             "status_url": f"/api/v1/remake/jobs/{job.id}",
@@ -778,10 +806,32 @@ class RemakeService:
             rec = await session.get(RemakeAnalysisRecord, analysis_id)
             if rec is None or rec.api_key_id != api_key_id:
                 raise RemakeNotFoundError(analysis_id)
-            data = self._serialize_analysis(rec)
-            data.pop("loki_analysis_id", None)
-            data.pop("source_url", None)
-            return data
+            return self.serialize_partner_analysis(self._serialize_analysis(rec))
+
+    async def get_partner_avatar_bytes(
+        self,
+        analysis_id: str,
+        person_id: str,
+        *,
+        api_key_id: str,
+    ) -> bytes:
+        async with self._session() as session:
+            rec = await session.get(RemakeAnalysisRecord, analysis_id)
+            if rec is None or rec.api_key_id != api_key_id:
+                raise RemakeNotFoundError(analysis_id)
+            raw_people = rec.people_json
+        try:
+            items = json.loads(raw_people or "[]")
+        except Exception:
+            items = []
+        avatar_r2_key = None
+        for p in items:
+            if isinstance(p, dict) and str(p.get("person_id") or "") == person_id:
+                avatar_r2_key = p.get("avatar_r2_key")
+                break
+        if not avatar_r2_key:
+            raise RemakeNotFoundError(f"{analysis_id}/{person_id}")
+        return await self._objects.get_bytes(str(avatar_r2_key))
 
     # ------------------------------------------------------------------
     # Templates
@@ -1156,8 +1206,10 @@ class RemakeService:
         if target_person_ids:
             pids = [p.strip() for p in target_person_ids if p.strip()]
         else:
+            if not detected_people:
+                raise RemakeError("В видео не найдено лиц для замены")
             if len(ref_files) == 1:
-                pids = [str(detected_people[0]["person_id"])] if detected_people else ["person_1"]
+                pids = [str(detected_people[0]["person_id"])]
             else:
                 if len(detected_people) < len(ref_files):
                     raise RemakeError("В видео найдено меньше персонажей, чем загружено портретов; укажите target_person_ids")
