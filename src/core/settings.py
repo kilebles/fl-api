@@ -188,11 +188,11 @@ class Settings(BaseSettings):
     )
     image_model_name: str = Field(
         default="BELUGA",
-        description="Primary image model for flowMedia:batchGenerateImages; BELUGA = Nano Banana 2.1, GEM_PIX_2 = Nano Banana Pro",
+        description="Primary image model for flowMedia:batchGenerateImages; BELUGA = Nano Banana 2.1, BELUGA_THINKING_MED = Nano Banana 3",
     )
     image_model_names: Annotated[list[str], NoDecode] = Field(
-        default=["BELUGA", "GEM_PIX_2"],
-        description="Ordered image models tried per account (BELUGA = Nano Banana 2.1, GEM_PIX_2 = Nano Banana Pro); switches on per-model quota/404",
+        default=["BELUGA", "BELUGA_THINKING_MED"],
+        description="Ordered image models tried per account (BELUGA = Nano Banana 2.1, BELUGA_THINKING_MED = Nano Banana 3); switches on per-model quota/404",
     )
 
     @property

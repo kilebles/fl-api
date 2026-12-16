@@ -3,7 +3,7 @@
 Three independent clocks, all keyed by dolphin_id (with image model quotas tracked per model):
 - account cooldown (403 limit / daily video quota): the account makes nothing;
 - image cooldown (per-model ~24h image quota): when one model (e.g. BELUGA / Nano Banana 2.1)
-  hits quota, the account automatically switches to the next configured model (e.g. GEM_PIX_2 /
+  hits quota, the account automatically switches to the next configured model (e.g. BELUGA_THINKING_MED /
   Nano Banana Pro); only when all image models are on cooldown does the account pause images
   while continuing videos;
 - video denied (plan lacks the video model): the account still makes images.
@@ -25,7 +25,7 @@ def cooldown_remaining(dolphin_id: str | None) -> float:
     return max(0.0, _COOLDOWNS.get(dolphin_id, 0.0) - time.monotonic())
 
 
-# Each image model (BELUGA = Nano Banana 2.1, GEM_PIX_2 = Nano Banana Pro) has its own
+# Each image model (BELUGA = Nano Banana 2.1, BELUGA_THINKING_MED = Nano Banana 3) has its own
 # rolling ~24h quota (~1000 images per account per model). Account-level _IMAGE_COOLDOWNS
 # reflects when ALL configured image models on the account are simultaneously paused.
 _IMAGE_COOLDOWNS: dict[str, float] = {}
