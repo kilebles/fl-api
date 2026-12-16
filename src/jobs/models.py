@@ -79,6 +79,7 @@ class JobSpec(BaseModel):
     avatar: Path | None = Field(default=None, description="i2i2v: primary reference picture kept in every generated image")
     avatars: list[Path] = Field(default_factory=list, description="Multi-angle avatar reference pictures (ordered, primary first)")
     video_model_key: str | None = Field(default=None, description="Override of the mode's video model")
+    image_model: str | None = Field(default=None, max_length=64, pattern=r"^[A-Z][A-Z0-9_]*$", description="Flow image model for this job only (e.g. BELUGA_THINKING_MED — Nano Banana 3); no fallback to the default models")
 
     @model_validator(mode="after")
     def _check(self) -> "JobSpec":
@@ -124,6 +125,7 @@ class JobRequest(BaseModel):
     avatar: str | None = Field(default=None, description="i2i2v: key of the primary reference picture")
     avatar_keys: list[str] | None = Field(default=None, max_length=8, description="Ordered multi-angle avatar reference keys")
     video_model_key: str | None = Field(default=None, description="Override of the mode's video model")
+    image_model: str | None = Field(default=None, max_length=64, pattern=r"^[A-Z][A-Z0-9_]*$", description="Flow image model for this job only (e.g. BELUGA_THINKING_MED — Nano Banana 3); no fallback to the default models")
     queue_at: datetime | None = Field(
         default=None,
         description="Place in the queue as if the job was created at this time (within its lane): fl-reel sends the "

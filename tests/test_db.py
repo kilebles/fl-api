@@ -98,7 +98,7 @@ async def test_big_rows_json_is_moved_to_the_end_of_an_existing_table(tmp_path):
     await db.init()
 
     names = await _columns(db)
-    assert names[-1] == "rows" and "rows__tail" not in names and len(names) == 22
+    assert names[-1] == "rows" and "rows__tail" not in names and len(names) == 23
     async with db.session() as session:
         job = await session.get(JobRecord, "job2")
         assert job.title == "rome 2" and job.user_id == "u1" and job.total == 40 and job.pass_num == 1

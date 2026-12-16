@@ -442,3 +442,21 @@ async def test_start_and_end_frame_interpolation_and_cohort_fallback(tmp_path: P
     assert sub2.media_id == "v-interp"
     assert [c["model_key"] for c in interp_calls] == ["veo_3_1_interpolation_lite"]
     await session.close()
+
+
+async def test_job_image_model_replaces_the_configured_models(tmp_path):
+    """A job's own image model (fl-montage: Nano Banana 3) is the only one its images may use: an account without it
+    stops taking this job's images instead of quietly drawing them with the default model."""
+    from src.dolphin import cooldowns
+
+    session, manager, _ = await _session(tmp_path, 1, [])
+    did = manager.current.dolphin_id
+    assert session.image_models == session._settings.image_models
+    session.job_image_model = "BELUGA_THINKING_MED"
+    assert session.image_models == ["BELUGA_THINKING_MED"] and session.can_make_images()
+    with pytest.raises(ImageQuotaError):
+        session._switch_or_raise_image_quota(1, manager.current, "BELUGA_THINKING_MED", _error(429), "quota reached")
+    assert not session.can_make_images()
+    session.job_image_model = None
+    assert session.can_make_images()
+    cooldowns.reset_image_cooldown(did, model="BELUGA_THINKING_MED")

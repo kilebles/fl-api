@@ -174,6 +174,7 @@ class JobRunner:
                             output_dir=output.directory,
                             video_model_key=model_key,
                             aspect_ratio=spec.aspect_ratio,
+                            image_model=spec.image_model,
                             reference_image=spec.avatar,
                             reference_images=spec.avatars,
                             max_active_browsers=self._settings.max_active_browsers,

@@ -88,6 +88,7 @@ class BatchOptions:
     output_dir: Path
     video_model_key: str | None = None
     aspect_ratio: str | None = None
+    image_model: str | None = None
     reference_image: Path | None = None
     reference_images: list[Path] = field(default_factory=list)
     max_retries: int = 5
@@ -246,6 +247,8 @@ class BatchScheduler:
         )
         slot_sem = asyncio.Semaphore(effective_browsers) if effective_browsers > 0 else None
         self._alive = {id(session) for session in self._sessions}
+        for session in self._sessions:
+            session.job_image_model = self._options.image_model
         workers = [
             asyncio.create_task(
                 self._tracked(session, self._worker(_Worker(session), state, slot_sem, effective_browsers)),

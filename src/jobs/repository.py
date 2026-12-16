@@ -56,6 +56,7 @@ class JobRecord(Base):
     duration: Mapped[int | None] = mapped_column(Integer, default=None)
     aspect_ratio: Mapped[str | None] = mapped_column(String(16), default=None)
     video_model_key: Mapped[str | None] = mapped_column(String(100))
+    image_model: Mapped[str | None] = mapped_column(String(64), default=None)
     avatar_key: Mapped[str | None] = mapped_column(String(300))
     avatar_keys: Mapped[list[str] | None] = mapped_column(JSON, default=None)
     static_image_key: Mapped[str | None] = mapped_column(String(300))
@@ -139,6 +140,7 @@ class JobRepository:
                 duration=request.duration,
                 aspect_ratio=request.aspect_ratio,
                 video_model_key=request.video_model_key,
+                image_model=request.image_model,
                 avatar_key=request.avatar,
                 avatar_keys=request.avatar_keys,
                 static_image_key=request.static_image,
