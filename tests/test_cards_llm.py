@@ -106,3 +106,15 @@ def test_build_asker_modes(tmp_path: Path):
     assert isinstance(only_api, GeminiApiAsker)
     with pytest.raises(LLMUnavailable):
         GeminiApiAsker("", "m").ask("q", BaseModel)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake agy is a POSIX script")
+def test_relative_work_dir_is_made_absolute(tmp_path: Path, monkeypatch):
+    """16.12 на сервере work_dir был относительным (work\\infographics\\_agy): agy запускается в папке задания и не
+    находил --settings — «The system cannot find the path»."""
+    exe, _ = _fake_agy(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    asker = AgyAsker("gemini-4-neon-low", str(exe), work_root=Path("rel") / "_agy")
+    assert asker.work_root.is_absolute()
+    relevant = GeminiImageRelevanceService(asker).filter_relevant("Harold", [_cand(0), _cand(1), _cand(2)])
+    assert [c.source_id for c in relevant] == ["0", "2"]
