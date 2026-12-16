@@ -111,7 +111,8 @@ class AgyAsker:
         self.binary = binary
         self.timeout_min = timeout_min
         self.tries = tries
-        self.work_root = work_root or Path(tempfile.gettempdir()) / "fl-api-agy"
+        # абсолютный путь: agy запускается в папке задания, и относительный --settings он ищет уже от неё
+        self.work_root = Path(work_root or Path(tempfile.gettempdir()) / "fl-api-agy").resolve()
         self.off_reason: str | None = None  # once agy says «not signed in» / out of quota, the run stops asking it
 
     def _cmd(self, exe: str, job: Path, short: str) -> list[str]:
